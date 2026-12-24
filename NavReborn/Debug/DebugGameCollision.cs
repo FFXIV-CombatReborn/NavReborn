@@ -1,0 +1,1031 @@
+using Dalamud.Bindings.ImGui;
+using Dalamud.Hooking;
+using Dalamud.Interface.Utility;
+using Dalamud.Interface.Utility.Raii;
+using FFXIVClientStructs.FFXIV.Client.LayoutEngine;
+using FFXIVClientStructs.FFXIV.Client.System.Framework;
+using FFXIVClientStructs.FFXIV.Common.Component.BGCollision;
+using FFXIVClientStructs.FFXIV.Common.Component.BGCollision.Math;
+using NavReborn.Core.Utils;
+#if DEBUG
+using NavReborn.Debug.DevTools;
+#endif
+using NavReborn.Plugin;
+using NavReborn.Render;
+using NavReborn.Scene;
+using NavReborn.Utils;
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Matrix4x4 = System.Numerics.Matrix4x4;
+using Vector3 = System.Numerics.Vector3;
+using Vector4 = System.Numerics.Vector4;
+
+namespace NavReborn.Debug;
+
+// FIXME: fields moved +8 bytes in 7.4
+[StructLayout(LayoutKind.Explicit, Size = 0x1F0)]
+unsafe struct ColliderStreamedEx
+{
+	[FieldOffset(0x1D0)] public ColliderStreamed.FileHeader* Header;
+	[FieldOffset(0x1D8)] public ColliderStreamed.FileEntry* Entries;
+	[FieldOffset(0x1E0)] public ColliderStreamed.Element* Elements;
+}
+
+public unsafe class DebugGameCollision : IDisposable
+{
+	private readonly UITree _tree = new();
+	private readonly DebugDrawer _dd;
+	private BitMask _shownLayers = new(1);
+	private BitMask _materialMask = new();
+	private BitMask _materialId = new();
+	private bool _showZeroLayer = true;
+	private bool _showOnlyFlagRaycast;
+	private bool _showOnlyFlagVisit;
+
+	private readonly HashSet<nint> _streamedMeshes = [];
+	private AnalyticMeshBox? _unitBox;
+	private (int scenes, int colliders, int loading, nint firstScene) _infoFingerprint;
+	private BitMask _availableLayers;
+	private BitMask _availableMaterials;
+
+	private EffectMesh.Data? _meshDynamicData;
+	private EffectMesh.Data.Builder? _meshDynamicBuilder;
+
+	private delegate bool RaycastDelegate(SceneWrapper* self, RaycastHit* result, ulong layerMask, RaycastParams* param);
+	private readonly Hook<RaycastDelegate>? _raycastHook;
+
+	private RaycastHit? _savedHit;
+
+	public DebugGameCollision(DebugDrawer dd)
+	{
+		_dd = dd;
+
+		foreach (var s in Framework.Instance()->BGCollisionModule->SceneManager->Scenes)
+		{
+			_raycastHook = Service.Hook.HookFromAddress<RaycastDelegate>((nint)s->VirtualTable->Raycast, RaycastDetour);
+			break;
+		}
+	}
+
+	public void Dispose()
+	{
+		_raycastHook?.Dispose();
+		_meshDynamicBuilder?.Dispose();
+		_meshDynamicData?.Dispose();
+		GC.SuppressFinalize(this);
+	}
+
+	public void Draw()
+	{
+		if (_raycastHook != null)
+		{
+			var hook = _raycastHook.IsEnabled;
+			if (ImGui.Checkbox("Log raycasts", ref hook))
+			{
+				if (hook)
+				{
+					_raycastHook.Enable();
+				}
+				else
+				{
+					_raycastHook.Disable();
+				}
+			}
+		}
+
+		if (_savedHit != null && ImGui.Button("Reset remembered raycast hit"))
+		{
+			_savedHit = null;
+		}
+
+		var module = Framework.Instance()->BGCollisionModule;
+		ImGui.TextUnformatted($"Module: {(nint)module:X}->{(nint)module->SceneManager:X} ({module->SceneManager->NumScenes} scenes, {module->LoadInProgressCounter} loads)");
+		ImGui.TextUnformatted($"Streaming: {SphereStr(module->ForcedStreamingSphere)} / {SphereStr(module->SceneManager->StreamingSphere)}");
+
+		GatherInfo();
+		DrawSettings();
+
+		var i = 0;
+		foreach (var s in module->SceneManager->Scenes)
+		{
+			DrawSceneColliders(s->Scene, i);
+			DrawSceneQuadtree(s->Scene->Quadtree, i);
+			DrawSceneRaycasts(s, i);
+			++i;
+		}
+	}
+
+	public void ReleaseDynamicBuffers()
+	{
+		_unitBox = null;
+		_meshDynamicBuilder?.Dispose();
+		_meshDynamicBuilder = null;
+		_meshDynamicData?.Dispose();
+		_meshDynamicData = null;
+	}
+
+	public void DrawVisualizers()
+	{
+		if (_meshDynamicBuilder != null)
+		{
+			_unitBox = null;
+			_meshDynamicBuilder.Dispose();
+			_meshDynamicBuilder = null;
+			_dd.EffectMesh?.Draw(_dd.RenderContext, _meshDynamicData!);
+		}
+	}
+
+#if DEBUG
+	public void DrawPath(Span<PathSegment> pathSegments)
+	{
+		for (var i = 1; i < pathSegments.Length; i++)
+		{
+			var a = pathSegments[i - 1];
+			var b = pathSegments[i];
+			_dd.DrawWorldLine(a.Position, b.Position, 0xFF00FFAA, 2);
+		}
+	}
+#endif
+
+	private void GatherInfo()
+	{
+		var module = Framework.Instance()->BGCollisionModule;
+		if (module == null || module->SceneManager == null)
+		{
+			return;
+		}
+
+		var sm = module->SceneManager;
+		var totalColliders = 0;
+		var totalLoading = 0;
+		nint firstScene = 0;
+		foreach (var s in sm->Scenes)
+		{
+			if (s == null || s->Scene == null)
+			{
+				continue;
+			}
+			if (firstScene == 0)
+			{
+				firstScene = (nint)s->Scene;
+			}
+			totalColliders += s->Scene->NumColliders;
+			totalLoading += s->Scene->NumLoading;
+		}
+
+		var fp = (sm->NumScenes, totalColliders, totalLoading, firstScene);
+		if (fp == _infoFingerprint)
+		{
+			return;
+		}
+		_infoFingerprint = fp;
+
+		_streamedMeshes.Clear();
+		_availableLayers.Reset();
+		_availableMaterials.Reset();
+		foreach (var s in sm->Scenes)
+		{
+			foreach (var coll in s->Scene->Colliders)
+			{
+				_availableLayers |= new BitMask(coll->LayerMask);
+				_availableMaterials |= new BitMask(coll->ObjectMaterialValue);
+
+				var collType = coll->GetColliderType();
+				if (collType == ColliderType.Streamed)
+				{
+					var cast = (ColliderStreamedEx*)coll;
+					if (cast->Header != null && cast->Elements != null)
+					{
+						for (var i = 0; i < cast->Header->NumMeshes; ++i)
+						{
+							var m = cast->Elements[i].Mesh;
+							if (m != null)
+							{
+								_streamedMeshes.Add((nint)m);
+							}
+						}
+					}
+				}
+				else if (collType == ColliderType.Mesh)
+				{
+					var cast = (ColliderMesh*)coll;
+					if (!cast->MeshIsSimple && cast->Mesh != null)
+					{
+						var mesh = (MeshPCB*)cast->Mesh;
+						var mask = new BitMask(coll->ObjectMaterialMask);
+						GatherMeshNodeMaterials(mesh->RootNode, ~mask);
+					}
+				}
+			}
+		}
+	}
+
+	private bool FilterCollider(Collider* coll)
+	{
+		if (coll->LayerMask == 0 ? !_showZeroLayer : (_shownLayers.Raw & coll->LayerMask) == 0)
+		{
+			return false;
+		}
+
+		if (_showOnlyFlagRaycast && (coll->VisibilityFlags & 1) == 0)
+		{
+			return false;
+		}
+
+		if (_showOnlyFlagVisit && (coll->VisibilityFlags & 2) == 0)
+		{
+			return false;
+		}
+
+		var matFilter = _availableMaterials & _materialMask;
+		if (matFilter.Any() && coll->GetColliderType() != ColliderType.Mesh)
+		{
+			return (matFilter.Raw & (coll->ObjectMaterialValue ^ _materialId.Raw)) == 0;
+		}
+
+		return true;
+	}
+
+	public void DrawForcedCollision()
+	{
+		var module = Framework.Instance()->BGCollisionModule;
+		if (module == null || module->SceneManager == null)
+		{
+			return;
+		}
+
+		foreach (var s in module->SceneManager->Scenes)
+		{
+			if (s == null || s->Scene == null)
+			{
+				continue;
+			}
+
+			foreach (var coll in s->Scene->Colliders)
+			{
+				if (FilterCollider(coll))
+				{
+					VisualizeCollider(coll, _materialId, _materialMask, false);
+				}
+			}
+		}
+	}
+
+	private void DrawSettings()
+	{
+		using var n = _tree.Node("Settings");
+		if (!n.Opened)
+		{
+			return;
+		}
+
+		ImGui.Checkbox("Show objects with zero layer", ref _showZeroLayer);
+		{
+			var shownLayers = _availableLayers & _shownLayers;
+			using var layers = ImRaii.Combo("Shown layers", shownLayers == _availableLayers ? "All" : shownLayers.None() ? "None" : string.Join(", ", shownLayers.SetBits()));
+			if (layers)
+			{
+				foreach (var i in _availableLayers.SetBits())
+				{
+					var shown = _shownLayers[i];
+					if (ImGui.Checkbox($"Layer {i}", ref shown))
+					{
+						_shownLayers[i] = shown;
+					}
+				}
+			}
+		}
+
+		{
+			var matMask = _materialMask & _availableMaterials;
+			using var materials = ImRaii.Combo("Material mask", matMask.None() ? "None" : matMask.Raw.ToString("X"));
+			if (materials)
+			{
+				foreach (var i in _availableMaterials.SetBits())
+				{
+					var filter = _materialMask[i];
+					if (ImGui.Checkbox($"Material {1ul << i:X16}", ref filter))
+					{
+						_materialMask[i] = filter;
+					}
+				}
+			}
+		}
+
+		{
+			var matId = _materialId & _availableMaterials;
+			using var materials = ImRaii.Combo("Material id", matId.None() ? "None" : matId.Raw.ToString("X"));
+			if (materials)
+			{
+				foreach (var i in _availableMaterials.SetBits())
+				{
+					var filter = _materialId[i];
+					if (ImGui.Checkbox($"Material {1ul << i:X16}", ref filter))
+					{
+						_materialId[i] = filter;
+					}
+				}
+			}
+		}
+
+		{
+			using var flags = ImRaii.Combo("Flag filter", _showOnlyFlagRaycast ? _showOnlyFlagVisit ? "Only when both flags are set" : "Only if raycast flag is set" : _showOnlyFlagVisit ? "Only if global visit flag is set" : "Show everything");
+			if (flags)
+			{
+				ImGui.Checkbox("Hide objects without raycast flag (0x1)", ref _showOnlyFlagRaycast);
+				ImGui.Checkbox("Hide objects without global visit flag (0x2)", ref _showOnlyFlagVisit);
+			}
+		}
+	}
+
+	private void DrawSceneColliders(FFXIVClientStructs.FFXIV.Common.Component.BGCollision.Scene* s, int index)
+	{
+		using var n = _tree.Node($"Scene {index}: {s->NumColliders} colliders, {s->NumLoading} loading, streaming={SphereStr(s->StreamingSphere)}###scene_{index}");
+		if (n.SelectedOrHovered)
+		{
+			foreach (var coll in s->Colliders)
+			{
+				if (FilterCollider(coll))
+				{
+					VisualizeCollider(coll, _materialId, _materialMask, false);
+				}
+			}
+		}
+
+		if (n.Opened)
+		{
+			foreach (var coll in s->Colliders)
+			{
+				DrawCollider(coll);
+			}
+		}
+	}
+
+	private void DrawSceneQuadtree(Quadtree* tree, int index)
+	{
+		using var n = _tree.Node($"Quadtree {index}: {tree->NumLevels} levels ([{tree->MinX}, {tree->MaxX}]x[{tree->MinZ}, {tree->MaxZ}], leaf {tree->LeafSizeX}x{tree->LeafSizeZ}), {tree->NumNodes} nodes###tree_{index}");
+		if (!n.Opened)
+		{
+			return;
+		}
+
+		for (var level = 0; level < tree->NumLevels; ++level)
+		{
+			var cellSizeX = (tree->MaxX - tree->MinX + 1) / (1 << level);
+			var cellSizeZ = (tree->MaxZ - tree->MinZ + 1) / (1 << level);
+			using var ln = _tree.Node($"Level {level}, {cellSizeX}x{cellSizeZ} cells ({Quadtree.NumNodesAtLevel(level)} nodes starting at {Quadtree.StartingNodeForLevel(level)})");
+			if (!ln.Opened)
+			{
+				continue;
+			}
+
+			var nodes = tree->NodesAtLevel(level);
+			for (var i = 0; i < nodes.Length; ++i)
+			{
+				ref var node = ref nodes[i];
+				if (node.Node.NodeLink.Next == null)
+				{
+					continue;
+				}
+
+				var (x, z) = Quadtree.CellCoords((uint)i);
+				var cellX = tree->MinX + x * cellSizeX;
+				var cellZ = tree->MinZ + z * cellSizeZ;
+				using var cn = _tree.Node($"[{x}, {z}] ([{cellX}x{cellZ}]-[{cellX + cellSizeX}x{cellZ + cellSizeZ}])###node_{level}_{i}", false);
+
+				if (cn.Opened)
+				{
+					foreach (var coll in node.Colliders)
+					{
+						DrawCollider(coll);
+					}
+				}
+
+				if (cn.SelectedOrHovered)
+				{
+					// TODO: visualize cell bounds?
+					foreach (var coll in node.Colliders)
+					{
+						VisualizeCollider(coll, _materialId, _materialMask, false);
+					}
+				}
+			}
+		}
+	}
+
+	private void DrawSceneRaycasts(SceneWrapper* s, int index)
+	{
+		using var n = _tree.Node($"Scene {index}: raycasts");
+		if (!n.Opened)
+		{
+			return;
+		}
+
+		var screenPos = ImGui.GetMousePos() - ImGuiHelpers.MainViewport.Pos;
+		var windowSize = ImGuiHelpers.MainViewport.Size;
+		if (screenPos.X < 0 || screenPos.X > windowSize.X || screenPos.Y < 0 || screenPos.Y > windowSize.Y)
+		{
+			_tree.LeafNode("Mouse is outside window");
+			return;
+		}
+
+		var res1 = GetRaycastHit(s, screenPos);
+		if (res1 != null)
+		{
+			var res = res1.Value;
+			_tree.LeafNode($"Raycast: {_dd.Origin} + {res.Distance} = {res.Point}");
+			var ab = res.V2 - res.V1;
+			var ac = res.V3 - res.V1;
+			var normal = Vector3.Normalize(Vector3.Cross(ab, ac));
+			_tree.LeafNode($"Normal: {normal} (slope={Angle.Acos(normal.Y)})");
+			_tree.LeafNode($"Material: {res.Material:X}");
+			DrawCollider(res.Object);
+			VisualizeCollider(res.Object, _materialId, _materialMask);
+			_tree.LeafNode($"Vertices: {res.V1}, {res.V2}, {res.V3}");
+			_dd.DrawWorldLine(res.V1, res.V2, 0xff0000ff, 2);
+			_dd.DrawWorldLine(res.V2, res.V3, 0xff0000ff, 2);
+			_dd.DrawWorldLine(res.V3, res.V1, 0xff0000ff, 2);
+		}
+		else
+		{
+			_tree.LeafNode($"Raycast: N/A");
+		}
+	}
+
+	private RaycastHit? GetRaycastHit(SceneWrapper* s, Vector2 screenPos)
+	{
+		if (_savedHit != null)
+		{
+			var target = _savedHit.Value.Object;
+			var found = false;
+			if (s != null && s->Scene != null && target != null)
+			{
+				foreach (var coll in s->Scene->Colliders)
+				{
+					if (coll == target)
+					{
+						found = true;
+						break;
+					}
+				}
+			}
+			if (found)
+			{
+				return _savedHit;
+			}
+			_savedHit = null;
+		}
+
+		var clipPos = new Vector3(2 * screenPos.X / _dd.ViewportSize.X - 1, 1 - 2 * screenPos.Y / _dd.ViewportSize.Y, 1);
+		Matrix4x4.Invert(_dd.ViewProj, out var invViewProj);
+		var cameraPosAtPlaneP = Vector4.Transform(clipPos, invViewProj);
+		var cameraPosAtPlane = new Vector3(cameraPosAtPlaneP.X / cameraPosAtPlaneP.W, cameraPosAtPlaneP.Y / cameraPosAtPlaneP.W, cameraPosAtPlaneP.Z / cameraPosAtPlaneP.W);
+		var dir = Vector3.Normalize(cameraPosAtPlane - _dd.Origin);
+		_tree.LeafNode($"Mouse pos: screen={screenPos}, clip={clipPos}, dir={dir}");
+		float maxDist = 100000;
+		var filter = new RaycastMaterialFilter() { Mask = _materialMask.Raw, Value = _materialId.Raw };
+		var res = new RaycastHit();
+		var sphere = new Vector4(_dd.Origin, 1);
+		var arg = new RaycastParams() { Origin = &sphere, Direction = &dir, MaxDistance = &maxDist, MaterialFilter = &filter };
+		if (s->Raycast(&res, _shownLayers.Raw, &arg))
+		{
+			if (ImGui.GetIO().KeyShift)
+			{
+				_savedHit = res;
+			}
+
+			return res;
+		}
+		return null;
+	}
+
+	private void DrawCollider(Collider* coll)
+	{
+		if (coll == null || !FilterCollider(coll))
+		{
+			return;
+		}
+
+		var raycastFlag = (coll->VisibilityFlags & 1) != 0;
+		var globalVisitFlag = (coll->VisibilityFlags & 2) != 0;
+		var flagsText = raycastFlag ? globalVisitFlag ? "raycast, global visit" : "raycast" : globalVisitFlag ? "global visit" : "none";
+
+		var type = coll->GetColliderType();
+		var activeLayout = LayoutWorld.Instance()->ActiveLayout;
+		var layoutInstance = activeLayout != null ? LayoutUtils.FindInstance(activeLayout, (coll->LayoutObjectId << 32) | (coll->LayoutObjectId >> 32)) : null;
+		var color = layoutInstance == null || layoutInstance->Id.Type is not InstanceType.BgPart and not InstanceType.CollisionBox ? 0xff00ffff : 0xffffffff;
+		if (type == ColliderType.Mesh)
+		{
+			var collMesh = (ColliderMesh*)coll;
+			if (_streamedMeshes.Contains((nint)coll))
+			{
+				color = 0xff00ff00;
+			}
+			else if (collMesh->MeshIsSimple)
+			{
+				color = 0xff0000ff;
+			}
+		}
+		using var n = _tree.Node($"{type} {(nint)coll:X}, layers={coll->LayerMask:X8}, layout-id={coll->LayoutObjectId:X16}, refs={coll->NumRefs}, material={coll->ObjectMaterialValue:X}/{coll->ObjectMaterialMask:X}, flags={flagsText}###{(nint)coll:X}", false, color);
+		if (ImGui.BeginPopupContextItem($"###popup{(nint)coll:X}"))
+		{
+			ContextCollider(coll);
+			ImGui.EndPopup();
+		}
+		if (n.SelectedOrHovered)
+		{
+			VisualizeCollider(coll, _materialId, _materialMask);
+		}
+
+		if (!n.Opened)
+		{
+			return;
+		}
+
+		_tree.LeafNode($"Raw flags: {coll->VisibilityFlags:X}");
+		switch (type)
+		{
+			case ColliderType.Streamed:
+				{
+					var cast = (ColliderStreamed*)coll;
+					var castEx = (ColliderStreamedEx*)coll;
+					DrawResource(cast->Resource);
+					var path = cast->PathBaseString;
+					_tree.LeafNode($"Path: {path}/{Encoding.UTF8.GetString(cast->PathBase[(path.Length + 1)..])}");
+					_tree.LeafNode($"Streamed: [{cast->StreamedMinX:f3}x{cast->StreamedMinZ:f3}] - [{cast->StreamedMaxX:f3}x{cast->StreamedMaxZ:f3}]");
+					_tree.LeafNode($"Loaded: {cast->Loaded} ({cast->NumMeshesLoading} meshes load in progress)");
+					if (castEx->Header != null && castEx->Entries != null && castEx->Elements != null)
+					{
+						var headerRaw = (float*)castEx->Header;
+						_tree.LeafNode($"Header: meshes={castEx->Header->NumMeshes}, u={headerRaw[1]:f3} {headerRaw[2]:f3} {headerRaw[3]:f3} {headerRaw[4]:f3} {headerRaw[5]:f3} {headerRaw[6]:f3} {headerRaw[7]:f3}");
+						for (var i = 0; i < castEx->Header->NumMeshes; ++i)
+						{
+							var entry = castEx->Entries + i;
+							var elem = castEx->Elements + i;
+							using var mn = _tree.Node($"Mesh {i}: file=tr{entry->MeshId:d4}.pcb, bounds={AABBStr(entry->Bounds)} == {(nint)elem->Mesh:X}###mesh_{i}", elem->Mesh == null);
+							if (mn.SelectedOrHovered && elem->Mesh != null)
+							{
+								VisualizeCollider(&elem->Mesh->Collider, _materialId, _materialMask);
+							}
+
+							if (mn.Opened)
+							{
+								DrawColliderMesh(elem->Mesh);
+							}
+						}
+					}
+				}
+				break;
+			case ColliderType.Mesh:
+			DrawColliderMesh((ColliderMesh*)coll);
+			break;
+			case ColliderType.Box:
+				{
+					var cast = (ColliderBox*)coll;
+					_tree.LeafNode($"Translation: {Vec3Str(cast->Translation)}");
+					_tree.LeafNode($"Rotation: {Vec3Str(cast->Rotation)}");
+					_tree.LeafNode($"Scale: {Vec3Str(cast->Scale)}");
+					DrawMat4x3("World", ref cast->World);
+					DrawMat4x3("InvWorld", ref cast->InvWorld);
+				}
+				break;
+			case ColliderType.Cylinder:
+				{
+					var cast = (ColliderCylinder*)coll;
+					_tree.LeafNode($"Translation: {Vec3Str(cast->Translation)}");
+					_tree.LeafNode($"Rotation: {Vec3Str(cast->Rotation)}");
+					_tree.LeafNode($"Scale: {Vec3Str(cast->Scale)}");
+					_tree.LeafNode($"Radius: {cast->Radius:f3}");
+					DrawMat4x3("World", ref cast->World);
+					DrawMat4x3("InvWorld", ref cast->InvWorld);
+				}
+				break;
+			case ColliderType.Sphere:
+				{
+					var cast = (ColliderSphere*)coll;
+					_tree.LeafNode($"Translation: {Vec3Str(cast->Translation)}");
+					_tree.LeafNode($"Rotation: {Vec3Str(cast->Rotation)}");
+					_tree.LeafNode($"Scale: {Vec3Str(cast->Scale)}");
+					DrawMat4x3("World", ref cast->World);
+					DrawMat4x3("InvWorld", ref cast->InvWorld);
+				}
+				break;
+			case ColliderType.Plane:
+			case ColliderType.PlaneTwoSided:
+				{
+					var cast = (ColliderPlane*)coll;
+					_tree.LeafNode($"Normal: {cast->World.Row2 / cast->Scale.Z:f3}");
+					_tree.LeafNode($"Translation: {Vec3Str(cast->Translation)}");
+					_tree.LeafNode($"Rotation: {Vec3Str(cast->Rotation)}");
+					_tree.LeafNode($"Scale: {Vec3Str(cast->Scale)}");
+					DrawMat4x3("World", ref cast->World);
+					DrawMat4x3("InvWorld", ref cast->InvWorld);
+				}
+				break;
+		}
+
+#if DEBUG
+		if (layoutInstance != null)
+		{
+			DebugLayout.DrawInstance(_tree, "Layout instance:", LayoutWorld.Instance()->ActiveLayout, layoutInstance, this);
+		}
+#endif
+	}
+
+	private void DrawColliderMesh(ColliderMesh* coll)
+	{
+		DrawResource(coll->Resource);
+		if (ImGui.Button("Copy translation to clipboard"))
+		{
+			var t = coll->Translation;
+			var r = coll->Rotation;
+
+			if (MathF.Abs(MathF.Abs(r.X) - MathF.PI) < 0.1f)
+			{
+				r.Y *= -1;
+			}
+
+			ImGui.SetClipboardText($"{LayoutUtils.Vec3ToSource(t)}, {LayoutUtils.Vec3ToSource(r, true)}");
+		}
+		_tree.LeafNode($"Translation: {Vec3Str(coll->Translation)}");
+		_tree.LeafNode($"Rotation: {Vec3Str(coll->Rotation)}");
+		_tree.LeafNode($"Scale: {Vec3Str(coll->Scale)}");
+		DrawMat4x3("World", ref coll->World);
+		DrawMat4x3("InvWorld", ref coll->InvWorld);
+		if (_tree.LeafNode($"Bounding sphere: {SphereStr(coll->BoundingSphere)}").SelectedOrHovered)
+		{
+			VisualizeSphere(coll->BoundingSphere, 0xff00ff00);
+		}
+
+		if (_tree.LeafNode($"Bounding box: {AABBStr(coll->WorldBoundingBox)}").SelectedOrHovered)
+		{
+			VisualizeOBB(ref coll->WorldBoundingBox, ref Matrix4x3.Identity, 0xff00ff00);
+		}
+
+		_tree.LeafNode($"Total size: {coll->TotalPrimitives} prims, {coll->TotalChildren} nodes");
+		_tree.LeafNode($"Mesh type: {(coll->MeshIsSimple ? "simple" : coll->MemoryData != null ? "PCB in-memory" : "PCB from file")} {(coll->Loaded ? "" : "(loading)")}");
+		if (coll->Mesh == null || coll->MeshIsSimple)
+		{
+			return;
+		}
+
+		var mesh = (MeshPCB*)coll->Mesh;
+		DrawColliderMeshPCBNode("Root", mesh->RootNode, ref coll->World, coll->Collider.ObjectMaterialValue & coll->Collider.ObjectMaterialMask, ~coll->Collider.ObjectMaterialMask);
+	}
+
+	private void DrawColliderMeshPCBNode(string tag, MeshPCB.FileNode* node, ref Matrix4x3 world, ulong objMatId, ulong objMatInvMask)
+	{
+		if (node == null)
+		{
+			return;
+		}
+
+		using var n = _tree.Node(tag);
+		if (n.SelectedOrHovered)
+		{
+			VisualizeColliderMeshPCBNode(node, ref world, new(1, 1, 0, 0.7f), objMatId, objMatInvMask, _materialId, _materialMask);
+		}
+
+		if (!n.Opened)
+		{
+			return;
+		}
+
+		_tree.LeafNode($"Header: {node->Header:X16}");
+		if (_tree.LeafNode($"AABB: {AABBStr(node->LocalBounds)}").SelectedOrHovered)
+		{
+			VisualizeOBB(ref node->LocalBounds, ref world, 0xff00ff00);
+		}
+
+		{
+			using var nv = _tree.Node($"Vertices: {node->NumVertsRaw}+{node->NumVertsCompressed}", node->NumVertsRaw + node->NumVertsCompressed == 0);
+			if (nv.Opened)
+			{
+				for (var i = 0; i < node->NumVertsRaw + node->NumVertsCompressed; ++i)
+				{
+					var v = node->Vertex(i);
+					if (_tree.LeafNode($"[{i}] ({(i < node->NumVertsRaw ? 'r' : 'c')}): {Vec3Str(v)}").SelectedOrHovered)
+					{
+						VisualizeVertex(world.TransformCoordinate(v), 0xff00ffff);
+					}
+				}
+			}
+		}
+		{
+			using var np = _tree.Node($"Primitives: {node->NumPrims}", node->NumPrims == 0);
+			if (np.Opened)
+			{
+				var i = 0;
+				foreach (ref var prim in node->Primitives)
+				{
+					if (_tree.LeafNode($"[{i++}]: {prim.V1}x{prim.V2}x{prim.V3}, material={prim.Material:X8}").SelectedOrHovered)
+					{
+						VisualizeTriangle(node, ref prim, ref world, 0xff00ffff);
+					}
+				}
+			}
+		}
+		DrawColliderMeshPCBNode($"Child 1 (+{node->Child1Offset})", node->Child1, ref world, objMatId, objMatInvMask);
+		DrawColliderMeshPCBNode($"Child 2 (+{node->Child2Offset})", node->Child2, ref world, objMatId, objMatInvMask);
+	}
+
+	private void DrawResource(Resource* res)
+	{
+		if (res != null)
+		{
+			_tree.LeafNode($"Resource: {(nint)res:X} '{res->PathString}'");
+		}
+		else
+		{
+			_tree.LeafNode($"Resource: null");
+		}
+	}
+
+	public void VisualizeCollider(Collider* coll, BitMask filterId, BitMask filterMask, bool drawLine = true)
+	{
+		if (coll == null)
+		{
+			return;
+		}
+
+		switch (coll->GetColliderType())
+		{
+			case ColliderType.Streamed:
+				{
+					var cast = (ColliderStreamedEx*)coll;
+					if (cast->Header != null && cast->Elements != null)
+					{
+						for (var i = 0; i < cast->Header->NumMeshes; ++i)
+						{
+							var elem = cast->Elements + i;
+							VisualizeColliderMesh(elem->Mesh, new(0, 1, 0, 0.7f), filterId, filterMask);
+						}
+					}
+				}
+				break;
+			case ColliderType.Mesh:
+			VisualizeColliderMesh((ColliderMesh*)coll, new(_streamedMeshes.Contains((nint)coll) ? 0 : 1, 1, 0, 0.7f), filterId, filterMask);
+			break;
+			case ColliderType.Box:
+				{
+					var cast = (ColliderBox*)coll;
+					var render = GetDynamicMeshes();
+					if (render != null && render.NumInstances + 1 <= render.MaxInstances && (_unitBox != null || (render.NumVertices + 8 <= render.MaxVertices && render.NumPrimitives + 12 <= render.MaxPrimitives)))
+					{
+						_unitBox ??= new AnalyticMeshBox(render);
+						var icnt = render.NumInstances;
+						render.AddInstance(new(cast->World, new(1, 0, 0, 0.7f)));
+						render.AddMesh(_unitBox.FirstVertex, _unitBox.FirstPrimitive, _unitBox.NumPrimitives, icnt, 1);
+					}
+				}
+				break;
+			case ColliderType.Cylinder:
+				{
+					var cast = (ColliderCylinder*)coll;
+					VisualizeCylinder(ref cast->World, 0xff0000ff);
+				}
+				break;
+			case ColliderType.Sphere:
+				{
+					var cast = (ColliderSphere*)coll;
+					_dd.DrawWorldSphere(cast->Translation, cast->Scale.X, 0xff0000ff);
+				}
+				break;
+			case ColliderType.Plane:
+			case ColliderType.PlaneTwoSided:
+				{
+					var cast = (ColliderPlane*)coll;
+					var a = cast->World.TransformCoordinate(new(-1, +1, 0));
+					var b = cast->World.TransformCoordinate(new(-1, -1, 0));
+					var c = cast->World.TransformCoordinate(new(+1, -1, 0));
+					var d = cast->World.TransformCoordinate(new(+1, +1, 0));
+					_dd.DrawWorldLine(a, b, 0xff0000ff);
+					_dd.DrawWorldLine(b, c, 0xff0000ff);
+					_dd.DrawWorldLine(c, d, 0xff0000ff);
+					_dd.DrawWorldLine(d, a, 0xff0000ff);
+				}
+				break;
+		}
+
+		if (drawLine)
+		{
+			Vector3 trans;
+			coll->GetTranslation(&trans);
+
+			_dd.DrawWorldLine(Service.ObjectTable.LocalPlayer?.Position ?? default, trans, 0xFFFF00FF);
+		}
+	}
+
+	private void VisualizeColliderMesh(ColliderMesh* coll, Vector4 color, BitMask filterId, BitMask filterMask)
+	{
+		if (coll != null && !coll->MeshIsSimple && coll->Mesh != null)
+		{
+			var mesh = (MeshPCB*)coll->Mesh;
+			VisualizeColliderMeshPCBNode(mesh->RootNode, ref coll->World, color, coll->Collider.ObjectMaterialValue & coll->Collider.ObjectMaterialMask, ~coll->Collider.ObjectMaterialMask, filterId, filterMask);
+		}
+	}
+
+	private void VisualizeColliderMeshPCBNode(MeshPCB.FileNode* node, ref Matrix4x3 world, Vector4 color, ulong objMatId, ulong objMatInvMask, BitMask filterId, BitMask filterMask)
+	{
+		if (node == null)
+		{
+			return;
+		}
+
+		if (node->NumPrims > 0)
+		{
+			var renderer = GetDynamicMeshes();
+			var numVerts = node->NumVertsRaw + node->NumVertsCompressed;
+			if (renderer == null || renderer.NumInstances + 1 > renderer.MaxInstances || renderer.NumVertices + numVerts > renderer.MaxVertices || renderer.NumPrimitives + node->NumPrims > renderer.MaxPrimitives)
+			{
+				return;
+			}
+			var firstInstance = renderer.NumInstances;
+			renderer.AddInstance(new(world, color));
+			renderer.AddMesh(renderer.NumVertices, renderer.NumPrimitives, node->NumPrims, firstInstance, 1);
+			for (var i = 0; i < node->NumVertsRaw + node->NumVertsCompressed; ++i)
+			{
+				renderer.AddVertex(node->Vertex(i));
+			}
+
+			foreach (ref var prim in node->Primitives)
+			{
+				var pass = true;
+				if (filterMask.Any())
+				{
+					var effMat = objMatId | objMatInvMask & prim.Material;
+					pass = (filterMask.Raw & (effMat ^ filterId.Raw)) == 0;
+				}
+				if (pass)
+				{
+					renderer.AddTriangle(prim.V1, prim.V3, prim.V2); // change winding to what dx expects
+				}
+				else
+				{
+					renderer.AddTriangle(prim.V1, prim.V1, prim.V1); // TODO: avoid degenerates...
+				}
+			}
+		}
+
+		VisualizeColliderMeshPCBNode(node->Child1, ref world, color, objMatId, objMatInvMask, filterId, filterMask);
+		VisualizeColliderMeshPCBNode(node->Child2, ref world, color, objMatId, objMatInvMask, filterId, filterMask);
+	}
+
+	private void VisualizeOBB(ref AABB localBB, ref Matrix4x3 world, uint color)
+	{
+		var aaa = world.TransformCoordinate(new(localBB.Min.X, localBB.Min.Y, localBB.Min.Z));
+		var aab = world.TransformCoordinate(new(localBB.Min.X, localBB.Min.Y, localBB.Max.Z));
+		var aba = world.TransformCoordinate(new(localBB.Min.X, localBB.Max.Y, localBB.Min.Z));
+		var abb = world.TransformCoordinate(new(localBB.Min.X, localBB.Max.Y, localBB.Max.Z));
+		var baa = world.TransformCoordinate(new(localBB.Max.X, localBB.Min.Y, localBB.Min.Z));
+		var bab = world.TransformCoordinate(new(localBB.Max.X, localBB.Min.Y, localBB.Max.Z));
+		var bba = world.TransformCoordinate(new(localBB.Max.X, localBB.Max.Y, localBB.Min.Z));
+		var bbb = world.TransformCoordinate(new(localBB.Max.X, localBB.Max.Y, localBB.Max.Z));
+		_dd.DrawWorldLine(aaa, aab, color);
+		_dd.DrawWorldLine(aab, bab, color);
+		_dd.DrawWorldLine(bab, baa, color);
+		_dd.DrawWorldLine(baa, aaa, color);
+		_dd.DrawWorldLine(aba, abb, color);
+		_dd.DrawWorldLine(abb, bbb, color);
+		_dd.DrawWorldLine(bbb, bba, color);
+		_dd.DrawWorldLine(bba, aba, color);
+		_dd.DrawWorldLine(aaa, aba, color);
+		_dd.DrawWorldLine(aab, abb, color);
+		_dd.DrawWorldLine(baa, bba, color);
+		_dd.DrawWorldLine(bab, bbb, color);
+	}
+
+	private void VisualizeCylinder(ref Matrix4x3 world, uint color)
+	{
+		var numSegments = CurveApprox.CalculateCircleSegments(world.Row0.Length(), 360.Degrees(), 0.1f);
+		var prev1 = world.TransformCoordinate(new(0, +1, 1));
+		var prev2 = world.TransformCoordinate(new(0, -1, 1));
+		for (var i = 1; i <= numSegments; ++i)
+		{
+			var dir = (i * 360.0f / numSegments).Degrees().ToDirection();
+			var curr1 = world.TransformCoordinate(new(dir.X, +1, dir.Y));
+			var curr2 = world.TransformCoordinate(new(dir.X, -1, dir.Y));
+			_dd.DrawWorldLine(curr1, prev1, color);
+			_dd.DrawWorldLine(curr2, prev2, color);
+			_dd.DrawWorldLine(curr1, curr2, color);
+			prev1 = curr1;
+			prev2 = curr2;
+		}
+	}
+
+	private void VisualizeSphere(Vector4 sphere, uint color)
+	{
+		_dd.DrawWorldSphere(new(sphere.X, sphere.Y, sphere.Z), sphere.W, color);
+	}
+
+	private void VisualizeVertex(Vector3 worldPos, uint color)
+	{
+		_dd.DrawWorldSphere(worldPos, 0.1f, color);
+		if (Service.ObjectTable.LocalPlayer is { } p)
+		{
+			_dd.DrawWorldLine(p.Position, worldPos, color);
+		}
+	}
+
+	private void VisualizeTriangle(MeshPCB.FileNode* node, ref Mesh.Primitive prim, ref Matrix4x3 world, uint color)
+	{
+		var v1 = world.TransformCoordinate(node->Vertex(prim.V1));
+		var v2 = world.TransformCoordinate(node->Vertex(prim.V2));
+		var v3 = world.TransformCoordinate(node->Vertex(prim.V3));
+		_dd.DrawWorldLine(v1, v2, color);
+		_dd.DrawWorldLine(v2, v3, color);
+		_dd.DrawWorldLine(v3, v1, color);
+	}
+
+	private void GatherMeshNodeMaterials(MeshPCB.FileNode* node, BitMask invMask)
+	{
+		if (node == null)
+		{
+			return;
+		}
+
+		foreach (ref var prim in node->Primitives)
+		{
+			_availableMaterials |= invMask & new BitMask(prim.Material);
+		}
+
+		GatherMeshNodeMaterials(node->Child1, invMask);
+		GatherMeshNodeMaterials(node->Child2, invMask);
+	}
+
+	private static string SphereStr(Vector4 s)
+	{
+		return $"[{s.X:f3}, {s.Y:f3}, {s.Z:f3}] R{s.W:f3}";
+	}
+
+	private static string Vec3Str(Vector3 v)
+	{
+		return $"[{v.X:f3}, {v.Y:f3}, {v.Z:f3}]";
+	}
+
+	private static string AABBStr(AABB bb)
+	{
+		return $"{Vec3Str(bb.Min)} - {Vec3Str(bb.Max)}";
+	}
+
+	private void DrawMat4x3(string tag, ref Matrix4x3 mat)
+	{
+		_tree.LeafNode($"{tag} R0: {Vec3Str(mat.Row0)}");
+		_tree.LeafNode($"{tag} R1: {Vec3Str(mat.Row1)}");
+		_tree.LeafNode($"{tag} R2: {Vec3Str(mat.Row2)}");
+		_tree.LeafNode($"{tag} R3: {Vec3Str(mat.Row3)}");
+	}
+
+	private void ContextCollider(Collider* coll)
+	{
+		var activeLayers = new BitMask(coll->LayerMask);
+		foreach (var i in _availableLayers.SetBits())
+		{
+			var active = activeLayers[i];
+			if (ImGui.Checkbox($"Layer {i}", ref active))
+			{
+				activeLayers[i] = active;
+				coll->LayerMask = activeLayers.Raw;
+			}
+		}
+
+		var raycast = (coll->VisibilityFlags & 1) != 0;
+		if (ImGui.Checkbox("Flag: raycast", ref raycast))
+		{
+			coll->VisibilityFlags ^= 1;
+		}
+
+		var globalVisit = (coll->VisibilityFlags & 2) != 0;
+		if (ImGui.Checkbox("Flag: global visit", ref globalVisit))
+		{
+			coll->VisibilityFlags ^= 2;
+		}
+	}
+
+	private EffectMesh.Data.Builder? GetDynamicMeshes()
+	{
+		if (_dd.EffectMesh == null)
+		{
+			return null;
+		}
+		_meshDynamicData ??= new(_dd.RenderContext, 2 * 1024 * 1024, 2 * 1024 * 1024, 256 * 1024, true);
+		return _meshDynamicBuilder ??= _meshDynamicData.Map(_dd.RenderContext);
+	}
+
+	private bool RaycastDetour(SceneWrapper* self, RaycastHit* result, ulong layerMask, RaycastParams* param)
+	{
+		if (param != null)
+		{
+			var origin = param->Origin != null ? *param->Origin : default;
+			var dir = param->Direction != null ? *param->Direction : default;
+			var maxDist = param->MaxDistance != null ? *param->MaxDistance : 0f;
+			var fVal = param->MaterialFilter != null ? param->MaterialFilter->Value : 0ul;
+			var fMask = param->MaterialFilter != null ? param->MaterialFilter->Mask : 0ul;
+			Service.Log.Debug($"Raycast: layer={layerMask:X}, algo={param->Algorithm}, origin={origin}, dir={dir}, maxnorm={param->MaxPlaneNormalY}, maxdist={maxDist}, filter={fVal:X}/{fMask:X}");
+		}
+		return _raycastHook!.Original(self, result, layerMask, param);
+	}
+}

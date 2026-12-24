@@ -1,0 +1,10 @@
+.vs/
+.idea/
+obj/
+bin/
+*.user
+*.suo
+*.cache
+TestResults/
+build/
+*.tmp
