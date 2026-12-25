@@ -6,5 +6,5 @@ bin/
 *.suo
 *.cache
 TestResults/
-build/
+/build/
 *.tmp
