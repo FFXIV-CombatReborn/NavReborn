@@ -24,7 +24,7 @@
     "LoadSync": false,
     "CanUnloadAsync": false,
     "LoadPriority": 0,
-    "IsTestingExclusive": false,
+    "IsTestingExclusive": true,
     "IconUrl": "https://raw.githubusercontent.com/FFXIV-CombatReborn/RebornAssets/main/IconAssets/NR_Icon.png",
     "AcceptsFeedback": true
 }
