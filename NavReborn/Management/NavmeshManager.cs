@@ -40,9 +40,9 @@ public sealed class NavmeshManager : IDisposable
 	private volatile float _loadTaskProgress = -1;
 	public float LoadTaskProgress => _loadTaskProgress; // negative if load task is not running, otherwise in [0, 1] range
 
-	private sealed class QueryContext(Navmesh navmesh, NavmeshQuery.SharedLinkData linkData, CancellationTokenSource cts, bool volumePending = false)
+	private sealed class QueryContext(Navmesh navmesh, NavmeshQuery.SharedLinkData linkData, CancellationTokenSource cts, bool volumePending = false, Guid? id = null)
 	{
-		public readonly Guid Id = Guid.NewGuid();
+		public readonly Guid Id = id ?? Guid.NewGuid();
 		public readonly bool VolumePending = volumePending;
 		public readonly Navmesh Navmesh = navmesh;
 		public readonly NavmeshQuery.SharedLinkData LinkData = linkData;
@@ -257,7 +257,7 @@ public sealed class NavmeshManager : IDisposable
 				{
 					Validate();
 					var sameGround = ReferenceEquals(Navmesh?.Mesh, mesh.Mesh);
-					var ctx = new QueryContext(mesh, links, cts, pending);
+					var ctx = new QueryContext(mesh, links, cts, pending, sameGround ? _queryContext?.Id : null);
 					Navmesh = mesh;
 					Query = CreateQuery(mesh, links);
 					DebugQuery = ctx.DebugQuery;
@@ -477,7 +477,7 @@ public sealed class NavmeshManager : IDisposable
 					lock (query)
 					{
 						var bitmap = query.BuildLocalBitmap(start, center, pixelSize, size, token);
-						return ReferenceEquals(ctx, _queryContext) && bitmap != null ? bitmap.Pixels : Array.Empty<byte>();
+						return ctx.Id == GroundId && bitmap != null ? bitmap.Pixels : Array.Empty<byte>();
 					}
 				}
 				finally
@@ -516,7 +516,7 @@ public sealed class NavmeshManager : IDisposable
 
 	public async Task<List<Vector3>> QueryPathBasic(Vector3 from, Vector3 to, bool flying, float range = 0, CancellationToken externalCancel = default, Vector3? avoidCenter = null, float avoidRadius = 0)
 	{
-		var result = await QueryPath(from, to, flying, range, externalCancel, avoidCenter, avoidRadius);
+		var result = await QueryPath(from, to, flying, range, externalCancel, avoidCenter, avoidRadius).ConfigureAwait(false);
 		var positions = new List<Vector3>(result.Count);
 		for (var i = 0; i < result.Count; ++i)
 		{

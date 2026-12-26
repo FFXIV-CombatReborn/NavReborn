@@ -153,14 +153,21 @@ public class Config : IM3Settings
 
 	public static void Set<T>(string key, T value)
 	{
-		var setting = ConfigSchema.Get<T>(key);
+		Set(ConfigSchema.Get<T>(key), value);
+	}
+
+	internal static void Set<T>(ConfigSetting<T> setting, T value)
+	{
 		if (!Service.Framework.IsInFrameworkUpdateThread)
 		{
-			_ = Service.Framework.RunOnFrameworkThread(() => Set(key, value));
+			_ = Service.Framework.RunOnFrameworkThread(() => Set(setting, value));
+			return;
 		}
-		else if (!EqualityComparer<T>.Default.Equals(setting.Get(Service.Config), value))
+
+		var store = ConfigStore.Instance;
+		if (!store.IsStored(setting) || store.OverrideOwner(setting) != null || !EqualityComparer<T>.Default.Equals(setting.Get(store.Config), value))
 		{
-			ConfigStore.Instance.Set(setting, value);
+			store.Set(setting, value);
 		}
 	}
 }

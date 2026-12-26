@@ -16,6 +16,9 @@ internal sealed class NavRebornSettings
 {
 	public const string GeneralPageId = "settings_general";
 
+	private static string _builderMessage = string.Empty;
+	private static string _builderUnavailable = string.Empty;
+
 	private readonly List<M3SettingsSearchResult> _results = [];
 
 	public NavRebornSettings(MainWindow window)
@@ -73,7 +76,6 @@ internal sealed class NavRebornSettings
 
 	private static void DrawPathLogButtons()
 	{
-		var exists = File.Exists(PathLog.FilePath);
 		if (M3Widgets.Button("##pathlog_open", "Open folder", M3ButtonStyle.Tonal, FontAwesomeIcon.FolderOpen))
 		{
 			try
@@ -81,7 +83,7 @@ internal sealed class NavRebornSettings
 				Process.Start(new ProcessStartInfo
 				{
 					FileName = "explorer.exe",
-					Arguments = exists ? $"/select,\"{PathLog.FilePath}\"" : $"\"{Service.PluginInterface.GetPluginConfigDirectory()}\"",
+					Arguments = File.Exists(PathLog.FilePath) ? $"/select,\"{PathLog.FilePath}\"" : $"\"{Service.PluginInterface.GetPluginConfigDirectory()}\"",
 					UseShellExecute = true,
 				});
 			}
@@ -153,6 +155,17 @@ internal sealed class NavRebornSettings
 		window.BackgroundBlur = null;
 	}
 
+	private static string BuilderUnavailableText(string message)
+	{
+		if (!ReferenceEquals(_builderMessage, message))
+		{
+			_builderMessage = message;
+			_builderUnavailable = $"Unavailable: {message}";
+		}
+
+		return _builderUnavailable;
+	}
+
 	private static void DrawOutOfProcessBuilder(ConfigSetting<bool> setting)
 	{
 		OutOfProcessBuilder.EnsureCheckedAsync();
@@ -164,7 +177,7 @@ internal sealed class NavRebornSettings
 		{
 			OutOfProcessBuilder.AvailabilityState.Available => "Run navmesh generation in a companion process so it can use idle CPU cores outside the game's affinity. (Builder verified)",
 			OutOfProcessBuilder.AvailabilityState.Checking => "Verifying companion builder (NavReborn.Builder.exe)...",
-			_ => $"Unavailable: {OutOfProcessBuilder.StatusMessage}",
+			_ => BuilderUnavailableText(OutOfProcessBuilder.StatusMessage),
 		};
 
 		SettingRows.Switch(setting, available, supporting);

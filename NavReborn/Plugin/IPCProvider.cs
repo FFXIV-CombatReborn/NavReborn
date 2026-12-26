@@ -1,4 +1,5 @@
 using FFXIVClientStructs.FFXIV.Common.Component.BGCollision.Math;
+using NavReborn.Configuration;
 using NavReborn.Core;
 using NavReborn.Core.Query;
 using NavReborn.Management;
@@ -47,8 +48,8 @@ internal sealed class IPCProvider : IDisposable
 
 			// Pathfind
 			RegisterFunc("Pathfind.Compute", (Vector3 from, Vector3 to, bool fly) => navmeshManager.QueryPathBasic(from, to, fly));
-			RegisterFunc("Pathfind.ComputeTyped", (Vector3 from, Vector3 to, bool fly) => TypedPath(navmeshManager.QueryPath(from, to, fly)));
-			RegisterFunc("Pathfind.ComputeTypedEx", (Vector3 from, Vector3 to, bool fly, float range, Vector3? avoidCenter, float avoidRadius, CancellationToken cancel) => TypedPath(navmeshManager.QueryPath(from, to, fly, range, cancel, avoidCenter, avoidRadius)));
+			RegisterFunc("Pathfind.ComputeTyped", (Vector3 from, Vector3 to, bool fly) => TypedPath(navmeshManager, from, to, fly));
+			RegisterFunc("Pathfind.ComputeTypedEx", (Vector3 from, Vector3 to, bool fly, float range, Vector3? avoidCenter, float avoidRadius, CancellationToken cancel) => TypedPath(navmeshManager, from, to, fly, range, cancel, avoidCenter, avoidRadius));
 			RegisterFunc("Pathfind.ComputeInRange", (Vector3 from, Vector3 to, bool fly, float range) => navmeshManager.QueryPathBasic(from, to, fly, range));
 			RegisterFunc("Pathfind.ComputeAvoiding", (Vector3 from, Vector3 to, bool fly, Vector3 avoidCenter, float avoidRadius) => navmeshManager.QueryPathBasic(from, to, fly, avoidCenter: avoidCenter, avoidRadius: avoidRadius));
 			RegisterFunc("Pathfind.ComputeCancelable", (Vector3 from, Vector3 to, bool fly, CancellationToken cancel) => navmeshManager.QueryPathBasic(from, to, fly, externalCancel: cancel));
@@ -145,32 +146,19 @@ internal sealed class IPCProvider : IDisposable
 			});
 
 			// Config
-			RegisterFunc("Config.GetAutoLoad", () => Service.Config.AutoLoadNavmesh);
-			RegisterAction("Config.SetAutoLoad", (bool v) => SetConfig(nameof(Config.AutoLoadNavmesh), v));
-			RegisterFunc("Config.GetAlignCamera", () => Service.Config.AlignCameraToMovement);
-			RegisterAction("Config.SetAlignCamera", (bool v) => SetConfig(nameof(Config.AlignCameraToMovement), v));
-			RegisterFunc("Config.GetAlignCameraHeight", () => Service.Config.AlignCameraHeight);
-			RegisterAction("Config.SetAlignCameraHeight", (float v) => SetConfig(nameof(Config.AlignCameraHeight), v));
-			RegisterFunc("Config.GetCancelOnUserInput", () => Service.Config.CancelMoveOnUserInput);
-			RegisterAction("Config.SetCancelOnUserInput", (bool v) => SetConfig(nameof(Config.CancelMoveOnUserInput), v));
-			RegisterFunc("Config.GetStopOnStuck", () => Service.Config.StopOnStuck);
-			RegisterAction("Config.SetStopOnStuck", (bool v) => SetConfig(nameof(Config.StopOnStuck), v));
-			RegisterFunc("Config.GetStuckTolerance", () => Service.Config.StuckTolerance);
-			RegisterAction("Config.SetStuckTolerance", (float v) => SetConfig(nameof(Config.StuckTolerance), v));
-			RegisterFunc("Config.GetStuckTimeoutMs", () => Service.Config.StuckTimeoutMs);
-			RegisterAction("Config.SetStuckTimeoutMs", (int v) => SetConfig(nameof(Config.StuckTimeoutMs), v));
-			RegisterFunc("Config.GetRetryOnStuck", () => Service.Config.RetryOnStuck);
-			RegisterAction("Config.SetRetryOnStuck", (bool v) => SetConfig(nameof(Config.RetryOnStuck), v));
-			RegisterFunc("Config.GetSmoothPath", () => Service.Config.SmoothPath);
-			RegisterAction("Config.SetSmoothPath", (bool v) => SetConfig(nameof(Config.SmoothPath), v));
-			RegisterFunc("Config.GetSmoothCornerRadius", () => Service.Config.SmoothCornerRadius);
-			RegisterAction("Config.SetSmoothCornerRadius", (float v) => SetConfig(nameof(Config.SmoothCornerRadius), v));
-			RegisterFunc("Config.GetRandomnessMultiplier", () => Service.Config.RandomnessMultiplier);
-			RegisterAction("Config.SetRandomnessMultiplier", (float v) => SetConfig(nameof(Config.RandomnessMultiplier), v));
-			RegisterFunc("Config.GetShowDTR", () => Service.Config.EnableDTR);
-			RegisterAction("Config.SetShowDTR", (bool v) => SetConfig(nameof(Config.EnableDTR), v));
-			RegisterFunc("Config.GetShowWaypoints", () => Service.Config.ShowWaypoints);
-			RegisterAction("Config.SetShowWaypoints", (bool v) => SetConfig(nameof(Config.ShowWaypoints), v));
+			RegisterConfig<bool>("AutoLoad", nameof(Config.AutoLoadNavmesh));
+			RegisterConfig<bool>("AlignCamera", nameof(Config.AlignCameraToMovement));
+			RegisterConfig<float>("AlignCameraHeight", nameof(Config.AlignCameraHeight));
+			RegisterConfig<bool>("CancelOnUserInput", nameof(Config.CancelMoveOnUserInput));
+			RegisterConfig<bool>("StopOnStuck", nameof(Config.StopOnStuck));
+			RegisterConfig<float>("StuckTolerance", nameof(Config.StuckTolerance));
+			RegisterConfig<int>("StuckTimeoutMs", nameof(Config.StuckTimeoutMs));
+			RegisterConfig<bool>("RetryOnStuck", nameof(Config.RetryOnStuck));
+			RegisterConfig<bool>("SmoothPath", nameof(Config.SmoothPath));
+			RegisterConfig<float>("SmoothCornerRadius", nameof(Config.SmoothCornerRadius));
+			RegisterConfig<float>("RandomnessMultiplier", nameof(Config.RandomnessMultiplier));
+			RegisterConfig<bool>("ShowDTR", nameof(Config.EnableDTR));
+			RegisterConfig<bool>("ShowWaypoints", nameof(Config.ShowWaypoints));
 
 			// Window
 			RegisterFunc("Window.IsOpen", () => mainWindow.IsOpen);
@@ -200,8 +188,11 @@ internal sealed class IPCProvider : IDisposable
 		_disposeActions.Clear();
 	}
 
-	private static async Task<List<(Vector3 Position, byte Type)>> TypedPath(Task<List<Waypoint>> task)
-		=> (await task.ConfigureAwait(false)).ConvertAll(static wp => (wp.Position, (byte)wp.Type));
+	private static async Task<List<(Vector3 Position, byte Type)>> TypedPath(NavmeshManager navmeshManager, Vector3 from, Vector3 to, bool fly, float range = 0, CancellationToken cancel = default, Vector3? avoidCenter = null, float avoidRadius = 0)
+	{
+		var path = await navmeshManager.QueryPath(from, to, fly, range, cancel, avoidCenter, avoidRadius).ConfigureAwait(false);
+		return path.ConvertAll(static wp => (wp.Position, (byte)wp.Type));
+	}
 
 	private static void FollowTypedWaypoints(AsyncMoveRequest move, FollowPath followPath, List<(Vector3 Position, byte Type)>? waypoints, bool fly, float destinationTolerance)
 	{
@@ -231,14 +222,6 @@ internal sealed class IPCProvider : IDisposable
 		}
 	}
 
-	private static void SetConfig<T>(string key, T value)
-	{
-		if (value is not float number || float.IsFinite(number))
-		{
-			Config.Set(key, value);
-		}
-	}
-
 	private static void SafeSend(Action send, string name)
 	{
 		try
@@ -249,6 +232,13 @@ internal sealed class IPCProvider : IDisposable
 		{
 			Service.Log.Error($"Failed to send IPC event '{Prefix}{name}': {ex}");
 		}
+	}
+
+	private void RegisterConfig<T>(string name, string key)
+	{
+		var setting = ConfigSchema.Get<T>(key);
+		RegisterFunc($"Config.Get{name}", () => setting.Get(Service.Config));
+		RegisterAction($"Config.Set{name}", (T value) => Config.Set(setting, value));
 	}
 
 	private void RegisterFunc<TRet>(string name, Func<TRet> func)

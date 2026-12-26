@@ -1,6 +1,7 @@
 using System;
 using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin;
+using NavReborn.Plugin;
 
 namespace NavReborn.Configuration;
 
@@ -29,7 +30,7 @@ internal sealed class ConfigIpc : IDisposable
 		_get.RegisterFunc(Get);
 		_set.RegisterFunc(Set);
 		_setTemporary.RegisterFunc(SetTemporary);
-		_clearTemporary.RegisterFunc(_store.ClearTemporary);
+		_clearTemporary.RegisterFunc(ClearTemporary);
 		_reset.RegisterFunc(Reset);
 		_store.Changed += OnChanged;
 	}
@@ -49,16 +50,25 @@ internal sealed class ConfigIpc : IDisposable
 		return ConfigSchema.FindPath(path) is { } setting ? ConfigJson.Format(setting.GetBoxed(_store.Config)) : null;
 	}
 
-	private bool Set(string path, string value)
+	private bool Set(string path, string? value)
 	{
-		return ConfigSchema.FindPath(path) is { } setting && ConfigJson.TryParse(setting, value, out var parsed, out _) && _store.Set(setting, parsed);
+		return value != null
+			&& ConfigSchema.FindPath(path) is { } setting
+			&& ConfigJson.TryParse(setting, value, out var parsed, out _)
+			&& OnFrameworkThread(() => _store.Set(setting, parsed));
 	}
 
-	private bool SetTemporary(string owner, string path, string value)
+	private bool SetTemporary(string owner, string path, string? value)
 	{
-		return ConfigSchema.FindPath(path) is { } setting
+		return value != null
+			&& ConfigSchema.FindPath(path) is { } setting
 			&& ConfigJson.TryParse(setting, value, out var parsed, out _)
-			&& _store.SetTemporary(owner, setting, parsed);
+			&& OnFrameworkThread(() => _store.SetTemporary(owner, setting, parsed));
+	}
+
+	private int ClearTemporary(string owner)
+	{
+		return OnFrameworkThread(() => _store.ClearTemporary(owner));
 	}
 
 	private bool Reset(string path)
@@ -68,8 +78,16 @@ internal sealed class ConfigIpc : IDisposable
 			return false;
 		}
 
-		_store.Reset(setting);
-		return true;
+		return OnFrameworkThread(() =>
+		{
+			_store.Reset(setting);
+			return true;
+		});
+	}
+
+	private static T OnFrameworkThread<T>(Func<T> action)
+	{
+		return Service.Framework.RunOnFrameworkThread(action).GetAwaiter().GetResult();
 	}
 
 	private void OnChanged(ConfigSetting setting)
