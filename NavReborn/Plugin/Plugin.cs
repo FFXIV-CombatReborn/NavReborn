@@ -24,6 +24,7 @@ public sealed class Plugin : IDalamudPlugin
 {
 	private readonly WindowSystem WindowSystem = new("NavReborn");
 	private readonly NavmeshManager _navmeshManager = null!;
+	private readonly MeshPreloader _meshPreloader = null!;
 	private readonly FollowPath _followPath = null!;
 	private readonly AsyncMoveRequest _asyncMove = null!;
 	private readonly DTRProvider _dtrProvider = null!;
@@ -66,10 +67,11 @@ public sealed class Plugin : IDalamudPlugin
 			_materialUiInitialized = true;
 
 			_navmeshManager = new(new($"{dalamud.ConfigDirectory.FullName}/meshcache"));
+			_meshPreloader = new(_navmeshManager);
 			_followPath = new(dalamud, _navmeshManager);
 			_asyncMove = new(_navmeshManager, _followPath);
 			_dtrProvider = new(_navmeshManager, _asyncMove, _followPath);
-			_wndMain = new(_navmeshManager, _followPath, _asyncMove, _dtrProvider, dalamud.ConfigDirectory.FullName);
+			_wndMain = new(_navmeshManager, _followPath, _asyncMove, _dtrProvider, _meshPreloader, dalamud.ConfigDirectory.FullName);
 			_ipcProvider = new(_navmeshManager, _followPath, _asyncMove, _wndMain);
 
 			WindowSystem.AddWindow(_wndMain);
@@ -148,6 +150,7 @@ public sealed class Plugin : IDalamudPlugin
 		SafeDispose(() => _dtrProvider?.Dispose());
 		SafeDispose(() => _asyncMove?.Dispose());
 		SafeDispose(() => _followPath?.Dispose());
+		SafeDispose(() => _meshPreloader?.Dispose());
 		SafeDispose(() => _navmeshManager?.Dispose());
 		if (_materialUiInitialized)
 		{
@@ -183,6 +186,7 @@ public sealed class Plugin : IDalamudPlugin
 	private void OnUpdate(IFramework fwk)
 	{
 		_navmeshManager.Update();
+		_meshPreloader.Update();
 		_followPath.Update(fwk);
 		_asyncMove.Update();
 		_dtrProvider.Update();

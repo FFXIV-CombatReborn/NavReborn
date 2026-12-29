@@ -106,6 +106,32 @@ public unsafe static class LayoutUtils
 		return indices;
 	}
 
+	public static uint GetZoneSharedGroupFinalIndex(Lumina.Excel.Sheets.ZoneSharedGroup group)
+	{
+		for (var i = group.RequirementType.Count - 1; i >= 0; --i)
+		{
+			if (group.RequirementType[i] != 0)
+			{
+				return (uint)i + 1;
+			}
+		}
+
+		return 0;
+	}
+
+	public static T* FindSection<T>(FileHeader* header, uint magic) where T : unmanaged
+	{
+		foreach (var s in header->Sections)
+		{
+			if (s->Magic == magic)
+			{
+				return s->Data<T>();
+			}
+		}
+
+		return null;
+	}
+
 	public static string ReadString(byte* data)
 	{
 		return data != null ? MemoryHelper.ReadStringNullTerminated((nint)data) : "";
@@ -206,14 +232,28 @@ public unsafe static class LayoutUtils
 
 	public static bool LayerActiveFilter(FileLayerGroupLayer* layer, uint filterId)
 	{
-		var filter = layer->Filter;
-		return filter == null || filter->Operation switch
+		if (layer->OffsetFilter == 0)
 		{
-			FileLayerGroupLayerFilter.Op.Match => filter->Entries.Contains(filterId),
-			FileLayerGroupLayerFilter.Op.NoMatch => !filter->Entries.Contains(filterId),
+			return true;
+		}
+
+		var filter = (FileLayerGroupLayerFilter*)((byte*)layer + layer->OffsetFilter);
+		if (filter->NumListEntries == 0 && layer->Festival.Id != 0)
+		{
+			return true;
+		}
+
+		var entries = new ReadOnlySpan<uint>((byte*)filter + filter->OffsetListEntries, filter->NumListEntries);
+		return filter->Operation switch
+		{
+			FileLayerGroupLayerFilter.Op.Match => entries.Contains(filterId),
+			FileLayerGroupLayerFilter.Op.NoMatch => !entries.Contains(filterId),
 			_ => true
 		};
 	}
+
+	public static bool AffectsCollision(InstanceType type) =>
+		type is InstanceType.BgPart or InstanceType.SharedGroup or InstanceType.HelperObject or InstanceType.CollisionBox or InstanceType.ExitRange;
 
 	public static string FestivalString(GameMain.Festival f)
 	{

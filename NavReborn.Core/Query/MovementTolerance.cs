@@ -5,6 +5,7 @@ namespace NavReborn.Core.Query;
 public static class MovementTolerance
 {
 	public const float Precision = 0.01f;
+	public const float GroundHeight = 1f;
 
 	public static float Waypoint(float requested) => MathF.Max(Precision, requested);
 

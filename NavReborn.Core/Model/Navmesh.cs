@@ -39,6 +39,9 @@ public record class Navmesh(int CustomizationVersion, NavMesh Mesh, VoxelMap? Vo
 		return cache.ReadRemaining();
 	}
 
+	public static bool ReadHeader(BinaryReader reader, int expectedCustomizationVersion) =>
+		reader.ReadUInt32() == Magic && reader.ReadUInt32() == Version && reader.ReadInt32() == expectedCustomizationVersion;
+
 	public sealed class CacheReader : IDisposable
 	{
 		private readonly BinaryReader _reader;
@@ -48,7 +51,7 @@ public record class Navmesh(int CustomizationVersion, NavMesh Mesh, VoxelMap? Vo
 
 		public CacheReader(BinaryReader reader, int expectedCustomizationVersion)
 		{
-			if (reader.ReadUInt32() != Magic || reader.ReadUInt32() != Version || reader.ReadInt32() != expectedCustomizationVersion)
+			if (!ReadHeader(reader, expectedCustomizationVersion))
 			{
 				throw new InvalidDataException("Outdated navmesh cache");
 			}

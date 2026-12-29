@@ -159,6 +159,7 @@ public class FollowPath : IDisposable
 		Vector3 steeringTarget = default;
 		Vector3? previousDestination;
 		var arrived = false;
+		var reached = false;
 		var nextIndex = 0;
 		lock (_waypointsLock)
 		{
@@ -166,8 +167,15 @@ public class FollowPath : IDisposable
 			var radius = DestinationTolerance > 0 ? DestinationTolerance : Tolerance;
 			if (previousDestination.HasValue)
 			{
-				var distance = DistanceToLineSegment(_request.Destination, player.Position, posPreviousFrame ?? player.Position);
-				arrived = MovementTolerance.Arrived(distance, DestinationTolerance, Tolerance);
+				var target = _request.Destination;
+				var previous = posPreviousFrame ?? player.Position;
+				arrived = MovementTolerance.Arrived(DistanceToLineSegment(target, player.Position, previous), DestinationTolerance, Tolerance);
+				reached = arrived;
+				if (IgnoreDeltaY && DestinationTolerance <= 0)
+				{
+					reached = MovementTolerance.Arrived(DistanceToLineSegment(target with { Y = 0 }, player.Position with { Y = 0 }, previous with { Y = 0 }), 0, Tolerance);
+					arrived |= reached && MathF.Abs(target.Y - player.Position.Y) <= MovementTolerance.GroundHeight;
+				}
 			}
 			while (Remaining > 0)
 			{
@@ -198,7 +206,7 @@ public class FollowPath : IDisposable
 					c.Y = 0;
 				}
 
-				var approachBoundary = Remaining == 1 && !arrived
+				var approachBoundary = Remaining == 1 && !reached
 					&& Vector3.Distance(_waypoints[_next].Position, _request.Destination) <= radius + 0.0001f;
 				var tolerance = approachBoundary ? MovementTolerance.Precision : Tolerance;
 				if (DistanceToLineSegment(a, b, c) > tolerance)
@@ -334,10 +342,13 @@ public class FollowPath : IDisposable
 		{
 			return true;
 		}
-		return _request.Fly
-			? query.VolumeQuery == null || query.HasLineOfSightInVolume(position, next.Position)
-			: query.HasLineOfSightOnMesh(position, next.Position);
+		return HasLineOfSight(query, position, next.Position) || !HasLineOfSight(query, current.Position, next.Position);
 	}
+
+	private bool HasLineOfSight(NavmeshQuery query, Vector3 from, Vector3 to)
+		=> _request.Fly
+			? query.VolumeQuery == null || query.HasLineOfSightInVolume(from, to)
+			: query.HasLineOfSightOnMesh(from, to);
 
 	private static float DistanceToLineSegment(Vector3 v, Vector3 a, Vector3 b)
 	{
