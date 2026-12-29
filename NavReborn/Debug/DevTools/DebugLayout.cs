@@ -658,7 +658,7 @@ public unsafe class DebugLayout(DebugDrawer dd, DebugGameCollision coll)
 		{
 			fixed (byte* lvbData = &lvb.Data[0])
 			{
-				FillInstancesFromFileScene(FindSection<FileSceneHeader>((FileHeader*)lvbData, 0x314E4353), activeFilter != null ? activeFilter->Key : 0, layout->ActiveFestivals);
+				FillInstancesFromFileScene(LayoutUtils.FindSection<FileSceneHeader>((FileHeader*)lvbData, 0x314E4353), activeFilter != null ? activeFilter->Key : 0, layout->ActiveFestivals);
 			}
 		}
 
@@ -670,19 +670,6 @@ public unsafe class DebugLayout(DebugDrawer dd, DebugGameCollision coll)
 		ImGui.Checkbox("Group by material", ref _groupByMaterial);
 		ImGui.InputText("Filter by ID", ref _filterById, 255);
 		DrawInstancesByLayerGroup([.. _insts.Values]);
-	}
-
-	private T* FindSection<T>(FileHeader* header, uint magic) where T : unmanaged
-	{
-		foreach (var s in header->Sections)
-		{
-			if (s->Magic == magic)
-			{
-				return s->Data<T>();
-			}
-		}
-
-		return null;
 	}
 
 	private void FillInstancesFromFileScene(FileSceneHeader* scene, uint filterId, Span<GameMain.Festival> festivals)
@@ -703,7 +690,7 @@ public unsafe class DebugLayout(DebugDrawer dd, DebugGameCollision coll)
 			{
 				fixed (byte* lcbData = &lcb.Data[0])
 				{
-					FillInstancesFromFileLayerGroup(FindSection<FileLayerGroupHeader>((FileHeader*)lcbData, 0x3150474C), filterId, festivals);
+					FillInstancesFromFileLayerGroup(LayoutUtils.FindSection<FileLayerGroupHeader>((FileHeader*)lcbData, 0x3150474C), filterId, festivals);
 				}
 			}
 		}
@@ -771,7 +758,7 @@ public unsafe class DebugLayout(DebugDrawer dd, DebugGameCollision coll)
 				{
 					fixed (byte* sgbData = &sgb.Data[0])
 					{
-						FillInstancesFromFilePrefab(FindSection<FileSceneHeader>((FileHeader*)sgbData, 0x314E4353), layerGroupId, layerId, key, subShift - 8, expectedInGame);
+						FillInstancesFromFilePrefab(LayoutUtils.FindSection<FileSceneHeader>((FileHeader*)sgbData, 0x314E4353), layerGroupId, layerId, key, subShift - 8, expectedInGame);
 					}
 				}
 			}

@@ -120,7 +120,7 @@ public class SceneExtractor
 
 		foreach (var (key, transform, crc, matId, matMask, analytic) in scene.BgParts)
 		{
-			var info = ExtractBgPartInfo(scene, key, transform, crc, analytic);
+			var info = ExtractBgPartInfo(scene, transform, crc, analytic);
 			if (Service.Log.MinimumLogLevel <= LogEventLevel.Debug)
 			{
 				Service.Log.Debug($"BGPart: {key:X} -> {info.path}");
@@ -141,7 +141,7 @@ public class SceneExtractor
 				continue;
 			}
 
-			var (path, transform, bounds) = ExtractColliderInfo(scene, coll.key, coll.transform, coll.crc, coll.type);
+			var (path, transform, bounds) = ExtractColliderInfo(scene, coll.transform, coll.crc, coll.type);
 			if (path.Length > 0)
 			{
 				AddInstance(Meshes[path], coll.key, ref transform, ref bounds, coll.matId);
@@ -157,7 +157,7 @@ public class SceneExtractor
 		}
 	}
 
-	public (string path, Matrix4x3 transform, AABB bounds) ExtractBgPartInfo(SceneDefinition scene, ulong key, Transform instanceTransform, uint crc, bool analytic)
+	public (string path, Matrix4x3 transform, AABB bounds) ExtractBgPartInfo(SceneDefinition scene, Transform instanceTransform, uint crc, bool analytic)
 	{
 		if (analytic)
 		{
@@ -180,7 +180,7 @@ public class SceneExtractor
 				var (path, bounds) = (FileLayerGroupAnalyticCollider.Type)shape.transform.Type switch
 				{
 					FileLayerGroupAnalyticCollider.Type.Box => (_keyAnalyticBox, CalculateBoxBounds(ref resultingTransform)),
-					FileLayerGroupAnalyticCollider.Type.Sphere => (_keyAnalyticSphere, CalculateSphereBounds(key, ref resultingTransform)),
+					FileLayerGroupAnalyticCollider.Type.Sphere => (_keyAnalyticSphere, CalculateSphereBounds(ref resultingTransform)),
 					FileLayerGroupAnalyticCollider.Type.Cylinder => (_keyMeshCylinder, CalculateBoxBounds(ref resultingTransform)), // TODO: we can probably do a tighter fit for cylinders...
 					FileLayerGroupAnalyticCollider.Type.Plane => (_keyAnalyticPlaneSingle, CalculatePlaneBounds(ref resultingTransform)),
 					_ => ("", default)
@@ -202,13 +202,13 @@ public class SceneExtractor
 		}
 	}
 
-	public (string path, Matrix4x3 transform, AABB bounds) ExtractColliderInfo(SceneDefinition scene, ulong key, Transform instanceTransform, uint crc, FFXIVClientStructs.FFXIV.Client.LayoutEngine.Layer.ColliderType type)
+	public (string path, Matrix4x3 transform, AABB bounds) ExtractColliderInfo(SceneDefinition scene, Transform instanceTransform, uint crc, FFXIVClientStructs.FFXIV.Client.LayoutEngine.Layer.ColliderType type)
 	{
 		var transform = new Matrix4x3(instanceTransform.Compose());
 		var (path, bounds) = type switch
 		{
 			FFXIVClientStructs.FFXIV.Client.LayoutEngine.Layer.ColliderType.Box => (_keyAnalyticBox, CalculateBoxBounds(ref transform)),
-			FFXIVClientStructs.FFXIV.Client.LayoutEngine.Layer.ColliderType.Sphere => (_keyAnalyticSphere, CalculateSphereBounds(key, ref transform)),
+			FFXIVClientStructs.FFXIV.Client.LayoutEngine.Layer.ColliderType.Sphere => (_keyAnalyticSphere, CalculateSphereBounds(ref transform)),
 			FFXIVClientStructs.FFXIV.Client.LayoutEngine.Layer.ColliderType.Cylinder => (_keyAnalyticCylinder, CalculateBoxBounds(ref transform)),
 			FFXIVClientStructs.FFXIV.Client.LayoutEngine.Layer.ColliderType.Plane => (_keyAnalyticPlaneSingle, CalculatePlaneBounds(ref transform)),
 			FFXIVClientStructs.FFXIV.Client.LayoutEngine.Layer.ColliderType.Mesh => scene.MeshPaths.TryGetValue(crc, out var meshPath) && Meshes.TryGetValue(meshPath, out var mesh)
@@ -258,16 +258,10 @@ public class SceneExtractor
 		return res;
 	}
 
-	private static AABB CalculateSphereBounds(ulong id, ref Matrix4x3 world)
+	private static AABB CalculateSphereBounds(ref Matrix4x3 world)
 	{
-		var scale = world.Row0.Length(); // note: a lot of code assumes it's uniform...
-		if (Math.Abs(scale - world.Row1.Length()) > 0.1 || Math.Abs(scale - world.Row2.Length()) > 0.1)
-		{
-			Service.Log.Error($"Sphere {id:X} has non-uniform scale");
-		}
-
-		var vscale = new Vector3(scale);
-		return new AABB() { Min = world.Row3 - vscale, Max = world.Row3 + vscale };
+		var extent = Vector3.SquareRoot((world.Row0 * world.Row0) + (world.Row1 * world.Row1) + (world.Row2 * world.Row2));
+		return new AABB() { Min = world.Row3 - extent, Max = world.Row3 + extent };
 	}
 
 	private static AABB CalculateMeshBounds(Mesh mesh, ref Matrix4x3 world)

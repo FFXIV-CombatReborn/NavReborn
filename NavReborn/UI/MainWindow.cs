@@ -52,13 +52,13 @@ public sealed class MainWindow : M3ShellWindow, IDisposable
 	private readonly DebugLayout _debugLayout;
 #endif
 
-	public MainWindow(NavmeshManager manager, FollowPath path, AsyncMoveRequest move, DTRProvider dtr, string configDir)
+	public MainWindow(NavmeshManager manager, FollowPath path, AsyncMoveRequest move, DTRProvider dtr, MeshPreloader preloader, string configDir)
 		: base($"{MaterialUI.ProductName}###NavRebornMain", "nr", MaterialUI.ProductName, $"{MaterialUI.ShortName} - Settings", DefaultSize, DefaultConstraints)
 	{
 		BlocksGameInput = false;
 		AllowPinning = true;
 		AllowClickthrough = true;
-		_settings = new(this);
+		_settings = new(this, manager, preloader);
 
 		_manager = manager;
 		_path = path;

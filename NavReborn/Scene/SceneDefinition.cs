@@ -13,6 +13,7 @@ public class SceneDefinition
 	public uint FilterKey;
 	public uint CFCID;
 	public SortedSet<uint> FestivalLayers = [];
+	public SortedSet<uint> CollisionFestivalLayers = [];
 	public List<uint> ZoneSGs = [];
 	public List<string> Terrains = [];
 	public Dictionary<uint, (Transform transform, Vector3 bbMin, Vector3 bbMax)> AnalyticShapes = [];
@@ -52,7 +53,12 @@ public class SceneDefinition
 		{
 			if (v.Value->FestivalId != 0)
 			{
-				FestivalLayers.Add(((uint)v.Value->FestivalSubId << 16) | v.Value->FestivalId);
+				var festival = ((uint)v.Value->FestivalSubId << 16) | v.Value->FestivalId;
+				FestivalLayers.Add(festival);
+				if (HasCollisionInstances(v.Value))
+				{
+					CollisionFestivalLayers.Add(festival);
+				}
 			}
 		}
 
@@ -134,5 +140,18 @@ public class SceneDefinition
 				ExitRanges.Add((k, *v.Value->GetTransformImpl()));
 			}
 		}
+	}
+
+	private static unsafe bool HasCollisionInstances(LayerManager* layer)
+	{
+		foreach (var (_, instance) in layer->Instances)
+		{
+			if (instance.Value != null && LayoutUtils.AffectsCollision(instance.Value->Id.Type))
+			{
+				return true;
+			}
+		}
+
+		return false;
 	}
 }

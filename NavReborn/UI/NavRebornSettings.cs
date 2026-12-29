@@ -21,9 +21,9 @@ internal sealed class NavRebornSettings
 
 	private readonly List<M3SettingsSearchResult> _results = [];
 
-	public NavRebornSettings(MainWindow window)
+	public NavRebornSettings(MainWindow window, NavmeshManager manager, MeshPreloader preloader)
 	{
-		Pages = [BuildGeneralPage(), BuildInterfacePage(window)];
+		Pages = [BuildGeneralPage(), MeshSettings.CreatePage(manager, preloader), BuildInterfacePage(window)];
 	}
 
 	public IReadOnlyList<M3SettingsPage> Pages { get; }

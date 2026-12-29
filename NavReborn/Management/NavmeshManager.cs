@@ -110,6 +110,7 @@ public sealed class NavmeshManager : IDisposable
 	public bool PathfindInProgress => Volatile.Read(ref _numActivePathfinds) > 0;
 	public int NumQueuedPathfindRequests => Math.Max(0, Volatile.Read(ref _numActivePathfinds) - NumRunningPathfindRequests);
 
+	private const string CacheKeySeparator = "__";
 	private readonly DirectoryInfo _cacheDir;
 
 	// building the full layout key is relatively expensive (lumina lookups, native calls, several strings), so it is only rebuilt when the cheap fingerprint changes, or periodically to catch zone shared group changes
@@ -224,7 +225,7 @@ public sealed class NavmeshManager : IDisposable
 				var metadata = await CaptureScene(true, cancel);
 				var cacheKey = GetCacheKey(metadata);
 				var territoryId = metadata.TerritoryID;
-				var cache = new FileInfo(Path.Combine(_cacheDir.FullName, cacheKey + ".navmesh"));
+				var cache = GetCacheFile(cacheKey);
 				var customization = NavmeshCustomizationRegistry.ForTerritory(territoryId);
 				var seeds = FloodFill.GetAsync();
 				var generation = MeshGeneration;
@@ -716,7 +717,37 @@ public sealed class NavmeshManager : IDisposable
 		var filterKey = scene.FilterKey;
 		var terrRow = Service.LuminaRow<Lumina.Excel.Sheets.TerritoryType>(scene.TerritoryID);
 
-		return $"{terrRow?.Bg.ToString().Replace('/', '_')}__{filterKey:X}__{Extensions.JoinHex(scene.FestivalLayers, ".")}__{Extensions.JoinHex(scene.ZoneSGs, ".")}";
+		return $"{GetCacheZone(terrRow)}{CacheKeySeparator}{filterKey:X}{CacheKeySeparator}{Extensions.JoinHex(scene.CollisionFestivalLayers, ".")}{CacheKeySeparator}{Extensions.JoinHex(scene.ZoneSGs, ".")}";
+	}
+
+	internal static string GetCacheZone(Lumina.Excel.Sheets.TerritoryType? territory) => territory?.Bg.ToString().Replace('/', '_') ?? "";
+
+	internal FileInfo GetCacheFile(string cacheKey) => new(Path.Combine(_cacheDir.FullName, cacheKey + ".navmesh"));
+
+	internal void FindCachedZones(Dictionary<string, long> zoneSizes)
+	{
+		zoneSizes.Clear();
+		if (!Directory.Exists(_cacheDir.FullName))
+		{
+			return;
+		}
+
+		try
+		{
+			foreach (var file in _cacheDir.EnumerateFiles("*.navmesh"))
+			{
+				var end = file.Name.IndexOf(CacheKeySeparator, StringComparison.Ordinal);
+				if (end > 0)
+				{
+					var zone = file.Name[..end];
+					zoneSizes[zone] = zoneSizes.GetValueOrDefault(zone) + file.Length;
+				}
+			}
+		}
+		catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+		{
+			Service.Log.Warning(ex, "Unable to read the navmesh cache folder.");
+		}
 	}
 
 	private void ClearState()

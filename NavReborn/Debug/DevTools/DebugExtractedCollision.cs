@@ -69,7 +69,7 @@ public class DebugExtractedCollision(SceneDefinition scene, SceneExtractor extra
 					using var n = _tree.Node($"[{key:X}] {type} at {transform.Translation} ({crc:X}) (coll={(nint)coll:X})###{key:X}", false, color);
 					if (n.SelectedOrHovered)
 					{
-						var info = _extractor.ExtractBgPartInfo(_scene, key, transform, crc, analytic);
+						var info = _extractor.ExtractBgPartInfo(_scene, transform, crc, analytic);
 						_dd.DrawWorldAABB(info.bounds, 0xff0000ff);
 						if (coll != null)
 						{
@@ -99,7 +99,7 @@ public class DebugExtractedCollision(SceneDefinition scene, SceneExtractor extra
 				var n = _tree.Node($"[{key:X}] {type}{(type == FFXIVClientStructs.FFXIV.Client.LayoutEngine.Layer.ColliderType.Mesh ? $" '{_scene.MeshPaths[crc]}'" : "")} at {transform.Translation} ({crc:X}) (coll={(nint)coll:X})###{key:X}");
 				if (n.SelectedOrHovered)
 				{
-					var info = _extractor.ExtractColliderInfo(_scene, key, transform, crc, type);
+					var info = _extractor.ExtractColliderInfo(_scene, transform, crc, type);
 					_dd.DrawWorldAABB(info.bounds, 0xff0000ff);
 					if (coll != null)
 					{
