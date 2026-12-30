@@ -63,7 +63,7 @@ internal sealed class ConfigHost : IDisposable
 			{
 				Title = "NavReborn settings",
 				Content = problems,
-				MinimizedText = "Some settings need your attention.",
+				MinimizedText = "There was a problem with the settings file.",
 				Type = NotificationType.Warning,
 				InitialDuration = TimeSpan.FromSeconds(30),
 			});

@@ -717,10 +717,10 @@ public sealed class NavmeshManager : IDisposable
 		var filterKey = scene.FilterKey;
 		var terrRow = Service.LuminaRow<Lumina.Excel.Sheets.TerritoryType>(scene.TerritoryID);
 
-		return $"{GetCacheZone(terrRow)}{CacheKeySeparator}{filterKey:X}{CacheKeySeparator}{Extensions.JoinHex(scene.CollisionFestivalLayers, ".")}{CacheKeySeparator}{Extensions.JoinHex(scene.ZoneSGs, ".")}";
+		return $"{GetCacheZone(terrRow, filterKey)}{CacheKeySeparator}{Extensions.JoinHex(scene.CollisionFestivalLayers, ".")}{CacheKeySeparator}{Extensions.JoinHex(scene.ZoneSGs, ".")}";
 	}
 
-	internal static string GetCacheZone(Lumina.Excel.Sheets.TerritoryType? territory) => territory?.Bg.ToString().Replace('/', '_') ?? "";
+	internal static string GetCacheZone(Lumina.Excel.Sheets.TerritoryType? territory, uint filterKey) => $"{territory?.Bg.ToString().Replace('/', '_')}{CacheKeySeparator}{filterKey:X}";
 
 	internal FileInfo GetCacheFile(string cacheKey) => new(Path.Combine(_cacheDir.FullName, cacheKey + ".navmesh"));
 
@@ -736,7 +736,8 @@ public sealed class NavmeshManager : IDisposable
 		{
 			foreach (var file in _cacheDir.EnumerateFiles("*.navmesh"))
 			{
-				var end = file.Name.IndexOf(CacheKeySeparator, StringComparison.Ordinal);
+				var filter = file.Name.IndexOf(CacheKeySeparator, StringComparison.Ordinal);
+				var end = filter > 0 ? file.Name.IndexOf(CacheKeySeparator, filter + CacheKeySeparator.Length, StringComparison.Ordinal) : -1;
 				if (end > 0)
 				{
 					var zone = file.Name[..end];

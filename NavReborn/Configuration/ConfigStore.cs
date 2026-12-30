@@ -58,7 +58,7 @@ internal sealed class ConfigStore
 	{
 		if (ConfigFiles.RecoverFromDowngrade(path, static text => ConfigJson.ParseObject(text).ContainsKey("Format")) is { } older)
 		{
-			ConfigProblems.Report($"An older version of the plugin replaced your settings. The ones this version saved last were restored, and the older file was kept as {Path.GetFileName(older)}.");
+			ConfigProblems.Report($"An older version of the plugin overwrote your settings file. The settings that this version last saved were restored, and the older version's file was kept as {Path.GetFileName(older)}.");
 		}
 
 		var store = Read(path);

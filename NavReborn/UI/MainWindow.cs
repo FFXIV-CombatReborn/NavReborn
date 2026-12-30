@@ -59,6 +59,7 @@ public sealed class MainWindow : M3ShellWindow, IDisposable
 		AllowPinning = true;
 		AllowClickthrough = true;
 		_settings = new(this, manager, preloader);
+		Tutorial = new(this, _settings, manager);
 
 		_manager = manager;
 		_path = path;
@@ -79,15 +80,15 @@ public sealed class MainWindow : M3ShellWindow, IDisposable
 		}
 
 		AddPage(new M3Page(OverviewPageId, "Overview", FontAwesomeIcon.Route, SectionNavigation,
-			"The navmesh for this zone and the path being followed", DrawOverview));
+			"The mesh for this zone and the path being followed", DrawOverview));
 
 		foreach (var page in _settings.Pages)
 		{
-			AddPage(new M3Page(page.Id, page.Label, page.Icon, SectionSettings, page.Description, page.Draw));
+			AddPage(new M3Page(page.Id, page.Label, page.Icon, SectionSettings, page.Description, () => _settings.DrawPage(page)));
 		}
 
 		AddPage(new M3Page(AboutPageId, "About", FontAwesomeIcon.InfoCircle, SectionSettings,
-			"What NavReborn is, and where to get help", DrawAbout));
+			"Version, tutorial and support links", DrawAbout));
 
 		AddPage(new M3Page("navmesh", "Navmesh", FontAwesomeIcon.ProjectDiagram, SectionTools,
 			"Inspect the loaded navmesh and test pathfinding", () => { _drewNavmeshTool = true; DrawTool(_debugNavmeshManager.Draw); }, tool: true));
@@ -100,6 +101,8 @@ public sealed class MainWindow : M3ShellWindow, IDisposable
 			"Build a navmesh with custom settings and inspect each step", () => DrawTool(_debugNavmeshCustom.Draw), tool: true));
 #endif
 	}
+
+	internal TutorialWindow Tutorial { get; }
 
 	public void Dispose()
 	{
@@ -264,11 +267,11 @@ public sealed class MainWindow : M3ShellWindow, IDisposable
 		if (!hasZone && !building)
 		{
 			M3Widgets.Banner("##overview_nozone",
-				Service.Config.AutoLoadNavmesh ? "Waiting for the zone to finish loading." : "Automatic loading is off. Turn it on in General settings to load navigation data.",
+				"Waiting for the zone to finish loading.",
 				M3Severity.Info, FontAwesomeIcon.InfoCircle);
 		}
 
-		using (M3Card.Begin("overview_mesh", "Navmesh", FontAwesomeIcon.Map, subtitle: _manager.CurrentKey.Length > 0 ? _manager.CurrentKey : (hasZone ? "Zone ready (auto-load off)" : "No zone loaded")))
+		using (M3Card.Begin("overview_mesh", "Mesh", FontAwesomeIcon.Map, subtitle: _manager.CurrentKey.Length > 0 ? _manager.CurrentKey : (hasZone ? "Zone loaded, automatic loading is off" : "No zone loaded")))
 		{
 			if (building)
 			{
@@ -282,19 +285,19 @@ public sealed class MainWindow : M3ShellWindow, IDisposable
 
 			M3Widgets.RowValue("Flying", _manager.IsVolumeLoading ? "Loading" : _manager.HasVolume ? "Supported" : "Not available in this zone");
 
-			if (M3Widgets.RowButton("Reload", "Reload", "Load this zone's navmesh from the cache, and build it if there is none.", M3ButtonStyle.Tonal, FontAwesomeIcon.Redo, enabled: hasZone && !building))
+			if (M3Widgets.RowButton("Reload", "Reload", "Load this zone's saved mesh, or build one if there is none.", M3ButtonStyle.Tonal, FontAwesomeIcon.Redo, enabled: hasZone && !building))
 			{
 				if (_manager.Reload(true))
 				{
-					M3Snackbar.Show("Reloading the navmesh.");
+					M3Snackbar.Show("Reloading the mesh.");
 				}
 			}
 
-			if (M3Widgets.RowHoldButton("Rebuild", "Hold to rebuild", "Throw away the cached navmesh and build it again. This can take a while in large zones.", 1, M3ButtonStyle.Danger, FontAwesomeIcon.Hammer, enabled: hasZone && !building))
+			if (M3Widgets.RowHoldButton("Rebuild", "Hold to rebuild", "Build this zone's mesh again and replace the saved one. This can take a while in large zones.", 1, M3ButtonStyle.Danger, FontAwesomeIcon.Hammer, enabled: hasZone && !building))
 			{
 				if (_manager.Reload(false))
 				{
-					M3Snackbar.Show("Rebuilding the navmesh.");
+					M3Snackbar.Show("Rebuilding the mesh.");
 				}
 			}
 		}
@@ -308,7 +311,7 @@ public sealed class MainWindow : M3ShellWindow, IDisposable
 			var remaining = _path.WaypointCount;
 			M3Widgets.RowValue("Active path", remaining > 0 ? $"{remaining} waypoint{(remaining == 1 ? "" : "s")} left" : "None", color: remaining > 0 ? M3.Scheme.Primary : null);
 
-			M3Widgets.RowSwitch("Allow movement", ref _path.MovementAllowed, "When this is off, paths are still followed in the background, but the character doesn't move.");
+			M3Widgets.RowSwitch("Allow movement", ref _path.MovementAllowed, "When this is off, the path stays active but your character doesn't move along it.");
 
 			if (M3Widgets.RowButton("Stop", "Stop", "Stop following the current path.", M3ButtonStyle.Outlined, FontAwesomeIcon.Stop, enabled: remaining > 0 || _move.TaskInProgress))
 			{
@@ -317,7 +320,7 @@ public sealed class MainWindow : M3ShellWindow, IDisposable
 		}
 	}
 
-	private static void DrawAbout()
+	private void DrawAbout()
 	{
 		var scheme = M3.Scheme;
 		var manifest = Service.PluginInterface.Manifest;
@@ -348,6 +351,12 @@ public sealed class MainWindow : M3ShellWindow, IDisposable
 			if (M3Support.KofiButton("##about_kofi"))
 			{
 				MaterialUI.OpenLink(M3Support.KofiUrl, "Ko-fi");
+			}
+
+			ImGui.Dummy(new Vector2(0f, M3.Space2));
+			if (M3Widgets.Button("##about_tutorial", "Open first start tutorial", M3ButtonStyle.Tonal, FontAwesomeIcon.GraduationCap))
+			{
+				Tutorial.Show();
 			}
 
 			ImGui.Dummy(new Vector2(0f, M3.Space3));

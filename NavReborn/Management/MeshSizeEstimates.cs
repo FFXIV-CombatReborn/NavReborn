@@ -4,7 +4,7 @@ namespace NavReborn.Management;
 
 internal static class MeshSizeEstimates
 {
-	private const long BytesPerKilobyte = 1024;
+	public const long BytesPerKilobyte = 1024;
 	private const int DefaultKilobytes = 4800;
 
 	private static readonly Dictionary<uint, int> KilobytesByTerritory = new()

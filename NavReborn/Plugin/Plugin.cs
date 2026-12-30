@@ -75,6 +75,7 @@ public sealed class Plugin : IDalamudPlugin
 			_ipcProvider = new(_navmeshManager, _followPath, _asyncMove, _wndMain);
 
 			WindowSystem.AddWindow(_wndMain);
+			WindowSystem.AddWindow(_wndMain.Tutorial);
 			_configHost = new(dalamud, Service.Framework, Service.NotificationManager, store, WindowSystem);
 
 			dalamud.UiBuilder.Draw += Draw;
@@ -94,14 +95,15 @@ public sealed class Plugin : IDalamudPlugin
             /navreborn flytarget → fly to target's position
             /navreborn flyflag → fly to flag position
             /navreborn stop → stop all movement
-            /navreborn reload → reload current territory's navmesh from cache
-            /navreborn rebuild → rebuild current territory's navmesh from scratch
+            /navreborn reload → reload the current zone's saved mesh
+            /navreborn rebuild → rebuild the current zone's mesh from scratch
             /navreborn aligncamera → toggle aligning camera to movement direction
             /navreborn aligncamera true|yes|enable → enable aligning camera to movement direction
             /navreborn aligncamera false|no|disable → disable aligning camera to movement direction
-            /navreborn dtr → toggle dtr status
-            /navreborn collider → toggle collision debug visualization
+            /navreborn dtr → show or hide the server info bar entry
+            /navreborn collider → show or hide the game's collision geometry
             /navreborn cfg → list, read and change settings from chat
+            /navreborn tutorial → open the tutorial
             """,
 
 				ShowInHelp = true,
@@ -279,6 +281,9 @@ public sealed class Plugin : IDalamudPlugin
 			break;
 			case "collider":
 			Config.Set(nameof(Config.ForceShowGameCollision), !Service.Config.ForceShowGameCollision);
+			break;
+			case "tutorial":
+			_wndMain.Tutorial.Show();
 			break;
 			case "cfg":
 			foreach (var line in ConfigCommand.Run(ConfigStore.Instance, arguments.Trim()[args[0].Length..]))
