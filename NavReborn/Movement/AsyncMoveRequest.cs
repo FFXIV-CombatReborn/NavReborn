@@ -161,7 +161,7 @@ public class AsyncMoveRequest : IDisposable
 
 			if (task.Exception is { } error)
 			{
-				Plugin.Plugin.DuoLog(error.GetBaseException(), "Failed to find path");
+				Plugin.Plugin.DuoLog(error.GetBaseException(), "Failed to find a path.");
 				PathLog.RecordFailedQuery(request, _pendingInfo, "PathfindingError", error.GetBaseException().Message);
 				OnFailed?.Invoke(request.Destination, "PathfindingError");
 				return;
@@ -216,7 +216,7 @@ public class AsyncMoveRequest : IDisposable
 				cancel.Dispose();
 				if (ex is InvalidOperationException)
 				{
-					Plugin.Plugin.DuoLog(ex, "Unable to start movement");
+					Plugin.Plugin.DuoLog(ex, "Unable to start moving.");
 				}
 				return false;
 			}

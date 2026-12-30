@@ -19,17 +19,53 @@ internal sealed class NavRebornSettings
 	private static string _builderMessage = string.Empty;
 	private static string _builderUnavailable = string.Empty;
 
+	private readonly MeshSettings _meshes;
 	private readonly List<M3SettingsSearchResult> _results = [];
 
 	public NavRebornSettings(MainWindow window, NavmeshManager manager, MeshPreloader preloader)
 	{
-		Pages = [BuildGeneralPage(), MeshSettings.CreatePage(manager, preloader), BuildInterfacePage(window)];
+		_meshes = new(manager, preloader);
+		Pages = [BuildGeneralPage(), _meshes.Page, BuildInterfacePage(window)];
 	}
 
 	public IReadOnlyList<M3SettingsPage> Pages { get; }
 
+	public M3SettingsGroup FindGroup(string pageId, string groupId)
+	{
+		foreach (var page in Pages)
+		{
+			if (page.Id != pageId)
+			{
+				continue;
+			}
+
+			foreach (var group in page.Groups)
+			{
+				if (group.Id == groupId)
+				{
+					return group;
+				}
+			}
+		}
+
+		throw new ArgumentException($"There is no {groupId} group on the {pageId} page.");
+	}
+
+	public void DrawPage(M3SettingsPage page)
+	{
+		if (page == _meshes.Page)
+		{
+			_meshes.Draw();
+		}
+		else
+		{
+			page.Draw();
+		}
+	}
+
 	public void UpdateSearch(string text)
 	{
+		_meshes.Searching = text.Length > 0;
 		_results.Clear();
 		if (text.Length > 0)
 		{
@@ -46,9 +82,9 @@ internal sealed class NavRebornSettings
 	{
 		var builder = ConfigSchema.Get<bool>(nameof(Config.UseOutOfProcessBuilder));
 		var pathLog = ConfigSchema.Get<bool>(nameof(Config.LogRecentPaths));
-		var pathLogDescription = $"Save the last {PathLog.KeepEntries} paths, the route you actually took and how each one ended to {PathLog.FileName} in the plugin config folder.";
+		var pathLogDescription = $"Save the last {PathLog.KeepEntries} paths to {PathLog.FileName} in the plugin config folder. Each entry has the planned path, where your character went and how it ended.";
 		return new(GeneralPageId, "General settings", FontAwesomeIcon.Cog, "Loading, movement and overlays",
-			new("loading", "Loading", FontAwesomeIcon.Map, "When and how navigation data is built.",
+			new("loading", "Loading", FontAwesomeIcon.Map, "How meshes are loaded and built.",
 				SettingRows.SwitchEntry(nameof(Config.AutoLoadNavmesh)),
 				SettingRows.Entry(builder, () => DrawOutOfProcessBuilder(builder))),
 			new("movement", "Movement", FontAwesomeIcon.Running, "How the character follows a path.",
@@ -58,7 +94,7 @@ internal sealed class NavRebornSettings
 				SettingRows.SliderEntry(nameof(Config.RandomnessMultiplier)),
 				SettingRows.SwitchEntry(nameof(Config.SmoothPath)),
 				SettingRows.SliderEntry(nameof(Config.SmoothCornerRadius))),
-			new("stuck", "Stuck detection", FontAwesomeIcon.ExclamationTriangle, "What happens when the character stops making progress.",
+			new("stuck", "Stuck detection", FontAwesomeIcon.ExclamationTriangle, "Stop or retry a path when the character stops making progress.",
 				SettingRows.SwitchEntry(nameof(Config.StopOnStuck)),
 				SettingRows.SliderEntry(nameof(Config.StuckTolerance)),
 				SettingRows.IntSliderEntry(nameof(Config.StuckTimeoutMs)),
@@ -69,7 +105,7 @@ internal sealed class NavRebornSettings
 			new("overlays", "Overlays", FontAwesomeIcon.Eye, "Drawings in the game world.",
 				SettingRows.SwitchEntry(nameof(Config.ShowWaypoints)),
 				SettingRows.SwitchEntry(nameof(Config.ForceShowGameCollision))),
-			new("diagnostics", "Diagnostics", FontAwesomeIcon.Bug, "Data to help investigate pathing problems.",
+			new("diagnostics", "Diagnostics", FontAwesomeIcon.Bug, "Path logs for reporting pathing problems.",
 				SettingRows.Entry(pathLog, () => SettingRows.Switch(pathLog, description: pathLogDescription)),
 				new("Path log open folder clear debug", DrawPathLogButtons)));
 	}
@@ -175,8 +211,8 @@ internal sealed class NavRebornSettings
 
 		var supporting = status switch
 		{
-			OutOfProcessBuilder.AvailabilityState.Available => "Run navmesh generation in a companion process so it can use idle CPU cores outside the game's affinity. (Builder verified)",
-			OutOfProcessBuilder.AvailabilityState.Checking => "Verifying companion builder (NavReborn.Builder.exe)...",
+			OutOfProcessBuilder.AvailabilityState.Available => "Build meshes in a separate process, which can use idle CPU cores that the game isn't set to run on. The builder has been verified.",
+			OutOfProcessBuilder.AvailabilityState.Checking => "Verifying the builder (NavReborn.Builder.exe)...",
 			_ => BuilderUnavailableText(OutOfProcessBuilder.StatusMessage),
 		};
 

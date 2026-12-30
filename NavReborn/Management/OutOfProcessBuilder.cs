@@ -49,7 +49,7 @@ internal static unsafe class OutOfProcessBuilder
 				return;
 			}
 			_status = (int)AvailabilityState.Checking;
-			_statusMessage = "Verifying companion builder...";
+			_statusMessage = "Verifying the builder...";
 		}
 
 		_ = Task.Run(VerifySync);
@@ -72,7 +72,7 @@ internal static unsafe class OutOfProcessBuilder
 			var assemblyDir = GetPluginDirectory();
 			if (string.IsNullOrEmpty(assemblyDir))
 			{
-				SetUnavailable("Could not determine plugin directory.");
+				SetUnavailable("Could not find the plugin folder.");
 				return;
 			}
 

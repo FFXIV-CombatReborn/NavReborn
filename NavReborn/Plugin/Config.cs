@@ -16,11 +16,11 @@ namespace NavReborn.Plugin;
 public class Config : IM3Settings
 {
 	[Node("loading")]
-	[Setting("Automatic loading", "Load or build the navigation data when you change zones.", Keywords = "auto load build navmesh zone")]
+	[Setting("Automatic loading", "Load the zone's mesh when you change zones, or build it if there is none.", Keywords = "auto load build navmesh navigation data zone")]
 	public bool AutoLoadNavmesh { get; set; } = true;
 
 	[Node("loading")]
-	[Setting("Build in separate process", "Run navmesh generation in a companion process so it can use idle CPU cores outside the game's affinity.", Keywords = "companion out of process builder ccd verify")]
+	[Setting("Build in separate process", "Build meshes in a separate process, which can use idle CPU cores that the game isn't set to run on.", Keywords = "navmesh generation companion out of process builder affinity ccd verify")]
 	public bool UseOutOfProcessBuilder { get; set; } = true;
 
 	[Node("movement")]
@@ -39,7 +39,7 @@ public class Config : IM3Settings
 
 	[Node("movement")]
 	[SettingRange(0, 1, 0.05, Format = "%.2f")]
-	[Setting("Randomness", "How much random variation to add to flight path search costs.", Keywords = "random multiplier")]
+	[Setting("Randomness", "How much flight paths vary at random. 0 gives the same path every time.", Keywords = "random multiplier")]
 	public float RandomnessMultiplier { get; set; } = 1f;
 
 	[Node("movement")]
@@ -70,11 +70,11 @@ public class Config : IM3Settings
 
 	[Node("stuck")]
 	[DependsOn(nameof(StopOnStuck))]
-	[Setting("Retry after stopping", "Retry the same movement request up to three times when stuck.", Keywords = "repath")]
+	[Setting("Retry after stopping", "When stuck, try to reach the same destination again, up to three times.", Keywords = "repath")]
 	public bool RetryOnStuck { get; set; } = true;
 
 	[Node("dtr")]
-	[Setting("Show status", "Show the navmesh status in the server info bar.", Keywords = "dtr")]
+	[Setting("Show status", "Show the mesh status in the server info bar.", Keywords = "dtr navmesh")]
 	public bool EnableDTR { get; set; } = true;
 
 	[Node("dtr")]
@@ -91,7 +91,7 @@ public class Config : IM3Settings
 	public bool ForceShowGameCollision { get; set; }
 
 	[Node("diagnostics")]
-	[Setting("Log recent paths", "Save the most recent paths, the route you actually took and how each one ended to a file in the plugin config folder.", Keywords = "debug path log stuck dev")]
+	[Setting("Log recent paths", "Save the most recent paths to a file in the plugin config folder. Each entry has the planned path, where your character went and how it ended.", Keywords = "debug path log stuck dev")]
 	public bool LogRecentPaths { get; set; }
 
 	[Node("interface")]
@@ -134,6 +134,9 @@ public class Config : IM3Settings
 	[Node("interface")]
 	[Setting("Icons-only sidebar", "Turn the sidebar into a narrow strip of icons. Hover an icon to see its name.")]
 	public bool UiIconSidebar { get; set; }
+
+	[Node("interface")]
+	public bool TutorialDone { get; set; }
 
 	[Node("interface")]
 	public Dictionary<string, float> WindowOpacities

@@ -33,7 +33,7 @@ internal sealed unsafe class SceneFileReader
 
 	public static SceneDefinition Read(uint territoryId, GameMain.Festival[] festivals, uint[] zoneSharedGroups, CancellationToken cancel)
 	{
-		var path = $"bg/{Service.LuminaRow<TerritoryType>(territoryId)?.Bg}.lvb";
+		var path = GetScenePath(territoryId);
 		var scene = new SceneDefinition { TerritoryID = territoryId };
 		scene.ZoneSGs.AddRange(zoneSharedGroups);
 
@@ -46,7 +46,7 @@ internal sealed unsafe class SceneFileReader
 				throw new InvalidDataException($"Zone layout has no scene: {path}");
 			}
 
-			reader.ReadFilter(header);
+			(scene.FilterKey, scene.CFCID) = FindFilter(header, territoryId);
 			if (header->General != null)
 			{
 				var terrain = LayoutUtils.ReadString(header->General->PathTerrain);
@@ -62,6 +62,17 @@ internal sealed unsafe class SceneFileReader
 		return scene;
 	}
 
+	public static uint ReadFilterKey(uint territoryId)
+	{
+		fixed (byte* data = Service.DataManager.GetFile(GetScenePath(territoryId))?.Data)
+		{
+			var header = data != null ? LayoutUtils.FindSection<FileSceneHeader>((FileHeader*)data, SceneSection) : null;
+			return header != null ? FindFilter(header, territoryId).Key : 0;
+		}
+	}
+
+	private static string GetScenePath(uint territoryId) => $"bg/{Service.LuminaRow<TerritoryType>(territoryId)?.Bg}.lvb";
+
 	private byte[]? GetFile(string path)
 	{
 		if (!_files.TryGetValue(path, out var data))
@@ -72,21 +83,23 @@ internal sealed unsafe class SceneFileReader
 		return data;
 	}
 
-	private void ReadFilter(FileSceneHeader* header)
+	private static (uint Key, uint CfcId) FindFilter(FileSceneHeader* header, uint territoryId)
 	{
+		(uint Key, uint CfcId) result = default;
 		if (header->Filters == null)
 		{
-			return;
+			return result;
 		}
 
 		foreach (ref var filter in header->Filters->Entries)
 		{
-			if (filter.TerritoryTypeId == _scene.TerritoryID && (_scene.FilterKey == 0 || filter.Key < _scene.FilterKey))
+			if (filter.TerritoryTypeId == territoryId && (result.Key == 0 || filter.Key < result.Key))
 			{
-				_scene.FilterKey = filter.Key;
-				_scene.CFCID = filter.CfcId;
+				result = (filter.Key, filter.CfcId);
 			}
 		}
+
+		return result;
 	}
 
 	private void ReadScene(FileSceneHeader* header, ulong parentKey, int keyShift, Transform? parent)

@@ -21,6 +21,7 @@ public class Service
 	[PluginService] public static IDalamudPluginInterface PluginInterface { get; private set; } = null!;
 	[PluginService] public static INotificationManager NotificationManager { get; private set; } = null!;
 	[PluginService] public static IGameConfig GameConfig { get; private set; } = null!;
+	[PluginService] public static ITextureProvider TextureProvider { get; private set; } = null!;
 
 	public static T? LuminaRow<T>(uint row) where T : struct, Lumina.Excel.IExcelRow<T>
 	{

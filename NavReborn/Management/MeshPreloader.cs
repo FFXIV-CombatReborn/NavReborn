@@ -72,8 +72,8 @@ public sealed class MeshPreloader(NavmeshManager manager) : IDisposable
 			return OutOfProcessBuilder.Status switch
 			{
 				OutOfProcessBuilder.AvailabilityState.Available => null,
-				OutOfProcessBuilder.AvailabilityState.Unavailable => "The separate builder process is unavailable. General settings shows the reason.",
-				_ => "Checking the separate builder process.",
+				OutOfProcessBuilder.AvailabilityState.Unavailable => "The builder process isn't available. See General settings for the reason.",
+				_ => "Verifying the builder process.",
 			};
 		}
 	}
